@@ -71,3 +71,29 @@ class InvalidRefreshTokenException(HTTPException):
             detail="Invalid or expired refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+# ---------------------------------------------------------------------------
+# General resource exceptions
+# ---------------------------------------------------------------------------
+
+
+class NotFoundException(HTTPException):
+    """Raised when a requested resource is not found."""
+
+    def __init__(self, detail: str = "Resource not found") -> None:
+        super().__init__(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
+
+
+class ConflictException(HTTPException):
+    """Raised when a resource uniqueness constraint is violated."""
+
+    def __init__(self, detail: str = "Resource already exists") -> None:
+        super().__init__(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+class BadRequestException(HTTPException):
+    """Raised when business logic validation fails."""
+
+    def __init__(self, detail: str = "Bad request") -> None:
+        super().__init__(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
