@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_active_admin
+from app.core.exceptions import BadRequestException
 from app.core.rate_limit import get_client_ip
 from app.db.session import get_db
 from app.models.product_code import CodeStatus
@@ -29,17 +30,38 @@ async def list_codes(
     page: int = Query(default=1, ge=1, description="Page number"),
     page_size: int = Query(default=20, ge=1, le=100, description="Items per page"),
     batch_id: Optional[uuid.UUID] = Query(default=None, description="Filter by batch UUID"),
-    status: Optional[CodeStatus] = Query(default=None, description="Filter by code status"),
+    status: Optional[str] = Query(
+        default=None,
+        description="Filter by code status: ACTIVE (or UNCLAIMED), REDEEMED (or CLAIMED), REVOKED, VOID, EXPIRED",
+    ),
     serial_number: Optional[str] = Query(default=None, description="Filter by serial number substring"),
     db: AsyncSession = Depends(get_db),
     _admin: User = Depends(get_current_active_admin),
 ) -> PaginatedResponse[CodeResponse]:
+    normalized_status: Optional[CodeStatus] = None
+    if status is not None:
+        status_key = status.strip().upper()
+        if status_key in ("ACTIVE", "UNCLAIMED"):
+            normalized_status = CodeStatus.ACTIVE
+        elif status_key in ("REDEEMED", "CLAIMED"):
+            normalized_status = CodeStatus.REDEEMED
+        elif status_key == "REVOKED":
+            normalized_status = CodeStatus.REVOKED
+        elif status_key == "VOID":
+            normalized_status = CodeStatus.VOID
+        elif status_key == "EXPIRED":
+            normalized_status = CodeStatus.EXPIRED
+        else:
+            raise BadRequestException(
+                f"Invalid code status '{status}'. Valid statuses: ACTIVE (UNCLAIMED), REDEEMED (CLAIMED), REVOKED, VOID, EXPIRED."
+            )
+
     items, total = await code_service.list_codes(
         db=db,
         page=page,
         page_size=page_size,
         batch_id=batch_id,
-        status=status,
+        status=normalized_status,
         serial_number=serial_number,
     )
     pages = math.ceil(total / page_size) if total > 0 else 0

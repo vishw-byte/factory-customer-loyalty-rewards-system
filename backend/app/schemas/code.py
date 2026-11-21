@@ -64,3 +64,23 @@ class CodeRevokeResponse(BaseModel):
     status: CodeStatus
     revoked_at: datetime
     message: str = "Product code successfully revoked"
+
+
+class ExportStatusResponse(BaseModel):
+    """Status metadata for batch packaging manifest export."""
+
+    batch_id: uuid.UUID
+    is_available: bool
+    download_count: int
+    max_downloads: int
+    expires_at: Optional[datetime] = None
+    is_finalized: bool
+    message: str
+
+
+class ExportFinalizeResponse(BaseModel):
+    """Confirmation when an administrator explicitly finalizes/burns a manifest."""
+
+    batch_id: uuid.UUID
+    is_finalized: bool
+    message: str = "Packaging manifest successfully finalized and encrypted payload purged."

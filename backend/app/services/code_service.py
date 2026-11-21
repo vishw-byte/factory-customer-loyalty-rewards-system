@@ -3,7 +3,7 @@ Product Code domain service for cryptographic generation, keyed HMAC hashing,
 one-time export staging, and code administration.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import logging
@@ -13,11 +13,13 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.encryption import decrypt_manifest, encrypt_manifest
 from app.core.exceptions import BadRequestException, ConflictException, NotFoundException
 from app.core.generator import generate_product_code, generate_serial_number
 from app.core.hashing import compute_code_hash
 from app.models.audit_log import AuditLog
 from app.models.batch import Batch, BatchStatus
+from app.models.batch_export import BatchExport
 from app.models.product import Product
 from app.models.product_code import CodeStatus, ProductCode
 
@@ -160,9 +162,52 @@ async def generate_batch_codes(
     )
     db.add(audit)
 
+    # 9. Format manifest and encrypt for multi-worker, restart-resilient DB storage
+    manifest_csv = generate_export_csv_manifest(batch, plain_export_records)
+    ciphertext, nonce = encrypt_manifest(manifest_csv)
+
+    existing_export_result = await db.execute(
+        select(BatchExport).where(BatchExport.batch_id == batch.id).with_for_update()
+    )
+    existing_export = existing_export_result.scalar_one_or_none()
+
+    now_utc = datetime.now(timezone.utc)
+    if existing_export is not None:
+        try:
+            old_csv = decrypt_manifest(existing_export.encrypted_payload, existing_export.nonce)
+            new_lines = "\n".join(
+                f"{s},{c},https://rewards.factory.local/claim?code={c}" for s, c in plain_export_records
+            )
+            combined_csv = old_csv.rstrip() + "\n" + new_lines + "\n"
+            c_ct, c_nonce = encrypt_manifest(combined_csv)
+            existing_export.encrypted_payload = c_ct
+            existing_export.nonce = c_nonce
+            existing_export.download_count = 0
+            existing_export.is_finalized = False
+            existing_export.expires_at = now_utc + timedelta(hours=24)
+        except Exception:
+            existing_export.encrypted_payload = ciphertext
+            existing_export.nonce = nonce
+            existing_export.download_count = 0
+            existing_export.is_finalized = False
+            existing_export.expires_at = now_utc + timedelta(hours=24)
+    else:
+        new_export = BatchExport(
+            batch_id=batch.id,
+            created_by_id=admin_id,
+            encrypted_payload=ciphertext,
+            nonce=nonce,
+            created_at=now_utc,
+            expires_at=now_utc + timedelta(hours=24),
+            download_count=0,
+            max_downloads=3,
+            is_finalized=False,
+        )
+        db.add(new_export)
+
     await db.flush()
 
-    # 9. Stage plaintext export in RAM for secure one-time download
+    # In-memory staging for backward compatibility with RAM-based consumers
     stage_batch_export(batch.id, plain_export_records)
 
     logger.info(
@@ -183,6 +228,172 @@ def generate_export_csv_manifest(batch: Batch, plain_records: List[Tuple[str, st
         qr_payload = f"https://rewards.factory.local/claim?code={code}"
         output.write(f"{serial},{code},{qr_payload}\n")
     return output.getvalue()
+
+
+async def consume_batch_export_encrypted(
+    db: AsyncSession,
+    batch_id: uuid.UUID,
+    admin_id: uuid.UUID,
+    ip_address: Optional[str] = None,
+) -> Tuple[str, Batch]:
+    """
+    Retrieve and decrypt the packaging manifest CSV from encrypted ephemeral storage.
+
+    Security & Reliability Properties:
+    - Row-locked (SELECT ... FOR UPDATE) to safely serialize concurrent downloads.
+    - Multi-worker safe: Stored in DB so any worker process can decrypt and stream.
+    - Allows bounded download retries (up to max_downloads) to recover from interrupted downloads.
+    - Records an immutable AuditLog entry upon each download attempt.
+    - Auto-finalizes and scrubs ciphertext when max_downloads is reached or expired.
+    """
+    result = await db.execute(select(Batch).where(Batch.id == batch_id))
+    batch = result.scalar_one_or_none()
+    if batch is None:
+        raise NotFoundException(f"Batch with ID '{batch_id}' not found")
+
+    export_result = await db.execute(
+        select(BatchExport).where(BatchExport.batch_id == batch_id).with_for_update()
+    )
+    batch_export = export_result.scalar_one_or_none()
+
+    # Fallback to RAM store if DB record not found (e.g. lightweight unit test mock)
+    if batch_export is None:
+        if is_export_pending(batch_id):
+            plain_records = consume_batch_export(batch_id)
+            csv_content = generate_export_csv_manifest(batch, plain_records)
+            return csv_content, batch
+        raise BadRequestException(
+            "Packaging manifest is not available, has expired, or has already been downloaded. "
+            "For security, plaintext codes are never stored in the database."
+        )
+
+    if batch_export.is_finalized:
+        raise BadRequestException(
+            "Packaging manifest has already been finalized or purged. "
+            "For security, plaintext codes are never stored in the database."
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    expires_at = batch_export.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    if now_utc > expires_at:
+        batch_export.is_finalized = True
+        batch_export.encrypted_payload = b""
+        await db.flush()
+        raise BadRequestException("Packaging manifest download window (24 hours) has expired and been purged.")
+
+    if batch_export.download_count >= batch_export.max_downloads:
+        batch_export.is_finalized = True
+        batch_export.encrypted_payload = b""
+        await db.flush()
+        raise BadRequestException(
+            f"Packaging manifest has reached maximum download attempts ({batch_export.max_downloads}) and has been purged."
+        )
+
+    batch_export.download_count += 1
+    batch_export.last_downloaded_at = now_utc
+    batch_export.last_downloaded_by_id = admin_id
+
+    if batch_export.download_count >= batch_export.max_downloads:
+        batch_export.is_finalized = True
+
+    audit = AuditLog(
+        admin_id=admin_id,
+        action="EXPORT_CODES_MANIFEST",
+        target_entity="batches",
+        target_id=batch.id,
+        change_diff=json.dumps({
+            "download_attempt": batch_export.download_count,
+            "max_downloads": batch_export.max_downloads,
+            "is_finalized": batch_export.is_finalized,
+        }),
+        ip_address=ip_address[:45] if ip_address else None,
+    )
+    db.add(audit)
+    await db.flush()
+
+    csv_content = decrypt_manifest(batch_export.encrypted_payload, batch_export.nonce)
+
+    if batch_export.is_finalized:
+        batch_export.encrypted_payload = b""
+        await db.flush()
+
+    _pending_exports.pop(batch_id, None)
+    return csv_content, batch
+
+
+async def get_export_status(
+    db: AsyncSession,
+    batch_id: uuid.UUID,
+) -> dict:
+    """Retrieve metadata about the availability and download lifecycle of a batch export."""
+    export_result = await db.execute(
+        select(BatchExport).where(BatchExport.batch_id == batch_id)
+    )
+    batch_export = export_result.scalar_one_or_none()
+    if batch_export is None:
+        in_ram = is_export_pending(batch_id)
+        return {
+            "batch_id": batch_id,
+            "is_available": in_ram,
+            "download_count": 0,
+            "max_downloads": 3,
+            "expires_at": None,
+            "is_finalized": False,
+            "message": "In-memory manifest pending" if in_ram else "Manifest not generated or already purged",
+        }
+
+    now_utc = datetime.now(timezone.utc)
+    expires_at = batch_export.expires_at
+    if expires_at and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    is_avail = (
+        not batch_export.is_finalized
+        and batch_export.download_count < batch_export.max_downloads
+        and (expires_at is None or now_utc <= expires_at)
+    )
+    return {
+        "batch_id": batch_id,
+        "is_available": is_avail,
+        "download_count": batch_export.download_count,
+        "max_downloads": batch_export.max_downloads,
+        "expires_at": batch_export.expires_at,
+        "is_finalized": batch_export.is_finalized,
+        "message": "Packaging manifest ready for download" if is_avail else "Manifest unavailable or expired",
+    }
+
+
+async def finalize_batch_export(
+    db: AsyncSession,
+    batch_id: uuid.UUID,
+    admin_id: uuid.UUID,
+    ip_address: Optional[str] = None,
+) -> None:
+    """Explicitly finalize an export and scrub the encrypted payload on demand."""
+    export_result = await db.execute(
+        select(BatchExport).where(BatchExport.batch_id == batch_id).with_for_update()
+    )
+    batch_export = export_result.scalar_one_or_none()
+    if batch_export is None or batch_export.is_finalized:
+        raise BadRequestException("Packaging manifest is not available or has already been finalized")
+
+    batch_export.is_finalized = True
+    batch_export.encrypted_payload = b""
+
+    audit = AuditLog(
+        admin_id=admin_id,
+        action="FINALIZE_CODES_MANIFEST",
+        target_entity="batches",
+        target_id=batch_id,
+        change_diff=json.dumps({"is_finalized": True, "action": "PURGE_CIPHERTEXT"}),
+        ip_address=ip_address[:45] if ip_address else None,
+    )
+    db.add(audit)
+    await db.flush()
+    _pending_exports.pop(batch_id, None)
 
 
 async def list_codes(

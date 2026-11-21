@@ -21,6 +21,8 @@ from app.schemas.code import (
     CodeGenerateRequest,
     CodeGenerateResponse,
     CodeResponse,
+    ExportFinalizeResponse,
+    ExportStatusResponse,
 )
 from app.schemas.common import PaginatedResponse
 from app.services import batch_service, code_service
@@ -195,21 +197,27 @@ async def generate_codes(
 
 @router.get(
     "/{batch_id}/codes/export",
-    summary="Secure one-time packaging manifest download",
+    summary="Secure packaging manifest download",
     description=(
-        "Streams the plaintext packaging manifest (serial_number, product_code, qr_payload). "
-        "CRITICAL: Consumes and immediately purges plaintext codes from memory. "
-        "Subsequent requests will be rejected as codes are never stored in the database."
+        "Streams the packaging manifest CSV (serial_number, product_code, qr_payload). "
+        "Encrypted with AES-256-GCM. Allows up to 3 download attempts within 24 hours "
+        "to recover from network drops or interrupted downloads. Automatically purged upon exhaustion."
     ),
 )
 async def export_codes(
     batch_id: uuid.UUID,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    _admin: User = Depends(get_current_active_admin),
+    admin: User = Depends(get_current_active_admin),
 ) -> Response:
-    batch = await batch_service.get_batch(db=db, batch_id=batch_id)
-    plain_records = code_service.consume_batch_export(batch_id=batch_id)
-    csv_content = code_service.generate_export_csv_manifest(batch, plain_records)
+    ip = get_client_ip(request)
+    csv_content, batch = await code_service.consume_batch_export_encrypted(
+        db=db,
+        batch_id=batch_id,
+        admin_id=admin.id,
+        ip_address=ip,
+    )
+    await db.commit()
 
     filename = f"batch_{batch.batch_number}_manifest.csv"
     return Response(
@@ -220,6 +228,44 @@ async def export_codes(
             "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
         },
     )
+
+
+@router.get(
+    "/{batch_id}/codes/export/status",
+    response_model=ExportStatusResponse,
+    summary="Check packaging manifest export status",
+    description="Inspects availability, download count, max download limit, and TTL of a batch packaging manifest.",
+)
+async def get_export_status(
+    batch_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_active_admin),
+) -> ExportStatusResponse:
+    status_info = await code_service.get_export_status(db=db, batch_id=batch_id)
+    return ExportStatusResponse.model_validate(status_info)
+
+
+@router.post(
+    "/{batch_id}/codes/export/finalize",
+    response_model=ExportFinalizeResponse,
+    summary="Explicitly finalize and purge packaging manifest",
+    description="Immediately scrubs the encrypted manifest payload from the database and terminates further downloads.",
+)
+async def finalize_export(
+    batch_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_active_admin),
+) -> ExportFinalizeResponse:
+    ip = get_client_ip(request)
+    await code_service.finalize_batch_export(
+        db=db,
+        batch_id=batch_id,
+        admin_id=admin.id,
+        ip_address=ip,
+    )
+    await db.commit()
+    return ExportFinalizeResponse(batch_id=batch_id, is_finalized=True)
 
 
 @router.get(

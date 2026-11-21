@@ -128,7 +128,12 @@ async def update_batch(
     payload: BatchUpdate,
 ) -> Batch:
     """Update batch parameters while respecting safety invariants."""
-    batch = await get_batch(db, batch_id)
+    result = await db.execute(
+        select(Batch).where(Batch.id == batch_id).with_for_update()
+    )
+    batch = result.scalar_one_or_none()
+    if batch is None:
+        raise NotFoundException(f"Batch with ID '{batch_id}' not found")
 
     # 1. Batch number uniqueness check
     if payload.batch_number is not None and payload.batch_number != batch.batch_number:
