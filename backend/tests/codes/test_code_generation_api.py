@@ -209,27 +209,39 @@ async def test_hmac_digest_lookup_and_verification(
 
 
 # ---------------------------------------------------------------------------
-# 3. Secure One-Time Export Tests
+# 3. Secure Ephemeral Export Lifecycle & Interrupted Download Recovery Tests
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_secure_one_time_export_consumed_after_first_download(
+async def test_secure_export_lifecycle_with_bounded_retries(
     client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch
 ):
     """
-    Export is one-time only.
-    First call succeeds (200 OK with CSV).
-    Second call returns HTTP 400 Bad Request because plaintext memory is purged.
+    Export lifecycle verification:
+    - Encrypted with AES-256-GCM in database.
+    - Allows up to 3 download attempts to recover from interrupted downloads.
+    - Exhaustion after 3 attempts returns HTTP 400 Bad Request.
     """
-    # Generate
+    # 1. Generate
     await client.post(
         f"{BASE_BATCHES_URL}/{active_batch.id}/generate-codes",
         json={"quantity": 10},
         headers=admin_headers,
     )
 
-    # First download (succeeds)
+    # 2. Check status before any download
+    status_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export/status",
+        headers=admin_headers,
+    )
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert status_data["is_available"] is True
+    assert status_data["download_count"] == 0
+    assert status_data["max_downloads"] == 3
+
+    # 3. Download attempt 1 (succeeds)
     resp1 = await client.get(
         f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
         headers=admin_headers,
@@ -240,13 +252,105 @@ async def test_secure_one_time_export_consumed_after_first_download(
     rows = resp1.text.strip().split("\n")
     assert len(rows) == 11  # Header + 10 codes
 
-    # Second download (must be rejected as plaintext has been purged)
+    # 4. Download attempt 2 (recovery attempt, succeeds)
     resp2 = await client.get(
         f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
         headers=admin_headers,
     )
-    assert resp2.status_code == 400
-    assert "already been downloaded" in resp2.json()["detail"].lower()
+    assert resp2.status_code == 200
+
+    # 5. Download attempt 3 (final attempt, succeeds)
+    resp3 = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert resp3.status_code == 200
+
+    # 6. Download attempt 4 (exhausted, must return HTTP 400)
+    resp4 = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert resp4.status_code == 400
+    assert "maximum download attempts" in resp4.json()["detail"].lower() or "finalized" in resp4.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_explicit_finalize_purges_manifest_immediately(
+    client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch
+):
+    """
+    Administrator can explicitly finalize and purge the manifest immediately
+    without waiting for max downloads or TTL expiration.
+    """
+    # 1. Generate codes
+    await client.post(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/generate-codes",
+        json={"quantity": 5},
+        headers=admin_headers,
+    )
+
+    # 2. Download once
+    download_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert download_resp.status_code == 200
+
+    # 3. Explicitly finalize
+    finalize_resp = await client.post(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export/finalize",
+        headers=admin_headers,
+    )
+    assert finalize_resp.status_code == 200
+    assert finalize_resp.json()["is_finalized"] is True
+
+    # 4. Check status shows finalized
+    status_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export/status",
+        headers=admin_headers,
+    )
+    assert status_resp.status_code == 200
+    assert status_resp.json()["is_available"] is False
+    assert status_resp.json()["is_finalized"] is True
+
+    # 5. Subsequent download attempt is rejected
+    retry_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert retry_resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_export_creates_audit_log_record(
+    client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch, db_session: AsyncSession
+):
+    """Downloading an export manifest emits an immutable AuditLog entry."""
+    from app.models.audit_log import AuditLog
+
+    await client.post(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/generate-codes",
+        json={"quantity": 5},
+        headers=admin_headers,
+    )
+
+    export_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert export_resp.status_code == 200
+
+    # Query audit logs
+    audit_res = await db_session.execute(
+        select(AuditLog).where(
+            AuditLog.target_id == active_batch.id,
+            AuditLog.action == "EXPORT_CODES_MANIFEST",
+        )
+    )
+    audit = audit_res.scalar_one_or_none()
+    assert audit is not None
+    assert "download_attempt" in audit.change_diff
 
 
 @pytest.mark.asyncio
@@ -320,6 +424,47 @@ async def test_admin_get_code_details(
     assert data["id"] == str(code.id)
     assert data["serial_number"] == code.serial_number
     assert data["status"] == "ACTIVE"
+
+
+@pytest.mark.asyncio
+async def test_list_codes_status_filter_aliases_and_validation(
+    client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch
+):
+    """
+    Test status filter aliases:
+    - ?status=UNCLAIMED normalizes to ACTIVE.
+    - ?status=CLAIMED normalizes to REDEEMED.
+    - ?status=INVALID returns HTTP 400 Bad Request.
+    """
+    await client.post(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/generate-codes",
+        json={"quantity": 3},
+        headers=admin_headers,
+    )
+
+    # 1. Query with UNCLAIMED alias
+    resp_unclaimed = await client.get(
+        f"{BASE_CODES_URL}?status=UNCLAIMED",
+        headers=admin_headers,
+    )
+    assert resp_unclaimed.status_code == 200
+    assert resp_unclaimed.json()["total"] >= 3
+
+    # 2. Query with CLAIMED alias (0 redeemed so far)
+    resp_claimed = await client.get(
+        f"{BASE_CODES_URL}?status=CLAIMED",
+        headers=admin_headers,
+    )
+    assert resp_claimed.status_code == 200
+    assert resp_claimed.json()["total"] == 0
+
+    # 3. Query with invalid status returns 400
+    resp_invalid = await client.get(
+        f"{BASE_CODES_URL}?status=BOGUS_STATUS",
+        headers=admin_headers,
+    )
+    assert resp_invalid.status_code == 400
+    assert "invalid code status" in resp_invalid.json()["detail"].lower()
 
 
 # ---------------------------------------------------------------------------

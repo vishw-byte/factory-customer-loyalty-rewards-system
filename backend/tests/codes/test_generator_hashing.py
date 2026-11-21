@@ -109,3 +109,41 @@ def test_uniqueness_over_sample():
     assert len(codes) == 1000
     hashes = {compute_code_hash(c) for c in codes}
     assert len(hashes) == 1000
+
+
+# ---------------------------------------------------------------------------
+# 5. Manifest AES-256-GCM Encryption Tests
+# ---------------------------------------------------------------------------
+
+
+def test_manifest_encryption_roundtrip():
+    """Verify that AES-256-GCM authenticated encryption decrypts faithfully."""
+    from app.core.encryption import encrypt_manifest, decrypt_manifest
+
+    sample_csv = "serial_number,product_code,qr_payload\nSN-2026-001,A2B3-C4D5-E6F7-G8H9,https://claim?c=1\n"
+    ciphertext, nonce = encrypt_manifest(sample_csv)
+
+    assert isinstance(ciphertext, bytes)
+    assert isinstance(nonce, bytes)
+    assert len(nonce) == 12  # Standard 96-bit GCM nonce
+    assert ciphertext != sample_csv.encode("utf-8")
+
+    decrypted = decrypt_manifest(ciphertext, nonce)
+    assert decrypted == sample_csv
+
+
+def test_manifest_encryption_tamper_detection():
+    """Verify that tampering with ciphertext triggers an authentication failure."""
+    from cryptography.exceptions import InvalidTag
+    from app.core.encryption import encrypt_manifest, decrypt_manifest
+
+    sample_csv = "serial_number,product_code,qr_payload\nSN-2026-002,X9Y8-Z7W6-V5U4-T3S2,https://claim?c=2\n"
+    ciphertext, nonce = encrypt_manifest(sample_csv)
+
+    # Tamper with the ciphertext (flip first byte)
+    tampered_bytes = bytearray(ciphertext)
+    tampered_bytes[0] ^= 0xFF
+    tampered_ciphertext = bytes(tampered_bytes)
+
+    with pytest.raises(InvalidTag):
+        decrypt_manifest(tampered_ciphertext, nonce)
