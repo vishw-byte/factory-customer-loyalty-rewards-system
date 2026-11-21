@@ -17,8 +17,15 @@ from app.schemas.batch import (
     BatchStatusUpdate,
     BatchUpdate,
 )
+from app.schemas.code import (
+    CodeGenerateRequest,
+    CodeGenerateResponse,
+    CodeResponse,
+)
 from app.schemas.common import PaginatedResponse
-from app.services import batch_service
+from app.services import batch_service, code_service
+from app.core.rate_limit import get_client_ip
+from fastapi import Request
 
 router = APIRouter(prefix="/admin/batches", tags=["Admin Batches"])
 
@@ -139,3 +146,106 @@ async def delete_batch(
     await batch_service.delete_batch(db=db, batch_id=batch_id)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Product Code Generation & Secure Export
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{batch_id}/generate-codes",
+    response_model=CodeGenerateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate cryptographically secure product codes",
+    description=(
+        "Generates unique Crockford Base32 product codes using CSPRNG entropy. "
+        "Stores keyed HMAC-SHA256 digests in database. Stages plaintext codes "
+        "in memory for one-time packaging print manifest download."
+    ),
+)
+async def generate_codes(
+    batch_id: uuid.UUID,
+    payload: CodeGenerateRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_active_admin),
+) -> CodeGenerateResponse:
+    ip = get_client_ip(request)
+    batch, count = await code_service.generate_batch_codes(
+        db=db,
+        batch_id=batch_id,
+        quantity=payload.quantity,
+        admin_id=admin.id,
+        reference=payload.reference,
+        ip_address=ip,
+    )
+    await db.commit()
+    await db.refresh(batch)
+
+    return CodeGenerateResponse(
+        batch_id=batch.id,
+        batch_number=batch.batch_number,
+        codes_generated=count,
+        total_batch_generated=batch.generated_count,
+        remaining_batch_capacity=batch.quantity - batch.generated_count,
+        message=f"Successfully generated {count} codes for batch {batch.batch_number}. One-time export is ready.",
+    )
+
+
+@router.get(
+    "/{batch_id}/codes/export",
+    summary="Secure one-time packaging manifest download",
+    description=(
+        "Streams the plaintext packaging manifest (serial_number, product_code, qr_payload). "
+        "CRITICAL: Consumes and immediately purges plaintext codes from memory. "
+        "Subsequent requests will be rejected as codes are never stored in the database."
+    ),
+)
+async def export_codes(
+    batch_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_active_admin),
+) -> Response:
+    batch = await batch_service.get_batch(db=db, batch_id=batch_id)
+    plain_records = code_service.consume_batch_export(batch_id=batch_id)
+    csv_content = code_service.generate_export_csv_manifest(batch, plain_records)
+
+    filename = f"batch_{batch.batch_number}_manifest.csv"
+    return Response(
+        content=csv_content,
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename={filename}",
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        },
+    )
+
+
+@router.get(
+    "/{batch_id}/codes",
+    response_model=PaginatedResponse[CodeResponse],
+    summary="List product codes for a batch",
+    description="Retrieves code statuses and serial numbers for a batch without exposing plaintext or HMAC digests.",
+)
+async def list_batch_codes(
+    batch_id: uuid.UUID,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(get_current_active_admin),
+) -> PaginatedResponse[CodeResponse]:
+    items, total = await code_service.list_codes(
+        db=db,
+        batch_id=batch_id,
+        page=page,
+        page_size=page_size,
+    )
+    pages = math.ceil(total / page_size) if total > 0 else 0
+    return PaginatedResponse[CodeResponse](
+        items=[CodeResponse.model_validate(item) for item in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=pages,
+    )
