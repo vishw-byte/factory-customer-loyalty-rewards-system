@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 class CodeStatus(str, Enum):
     ACTIVE = "ACTIVE"
     REDEEMED = "REDEEMED"
+    REVOKED = "REVOKED"
     VOID = "VOID"
     EXPIRED = "EXPIRED"
 
@@ -51,6 +52,9 @@ class ProductCode(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     redeemed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
