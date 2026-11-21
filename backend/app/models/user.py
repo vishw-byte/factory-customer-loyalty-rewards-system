@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.models.product_code import ProductCode
     from app.models.fraud_log import FraudLog
     from app.models.audit_log import AuditLog
+    from app.models.refresh_token import RefreshToken
 
 
 class UserRole(str, Enum):
@@ -74,3 +75,10 @@ class User(Base):
     audit_logs: Mapped[List["AuditLog"]] = relationship(
         "AuditLog", back_populates="admin"
     )
+    refresh_tokens: Mapped[List["RefreshToken"]] = relationship(
+        "RefreshToken", back_populates="user", cascade="all, delete-orphan"
+    )
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == UserStatus.ACTIVE

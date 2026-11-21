@@ -14,6 +14,7 @@ from app.models.reward import Reward, RewardType
 from app.models.redemption import Redemption, RedemptionStatus
 from app.models.fraud_log import FraudLog, FraudReason, FraudSeverity
 from app.models.audit_log import AuditLog
+from app.models.refresh_token import RefreshToken
 
 __all__ = [
     "User",
@@ -36,4 +37,5 @@ __all__ = [
     "FraudReason",
     "FraudSeverity",
     "AuditLog",
+    "RefreshToken",
 ]

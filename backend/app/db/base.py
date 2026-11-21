@@ -18,3 +18,4 @@ from app.models.reward import Reward  # noqa: E402, F401
 from app.models.redemption import Redemption  # noqa: E402, F401
 from app.models.fraud_log import FraudLog  # noqa: E402, F401
 from app.models.audit_log import AuditLog  # noqa: E402, F401
+from app.models.refresh_token import RefreshToken  # noqa: E402, F401
