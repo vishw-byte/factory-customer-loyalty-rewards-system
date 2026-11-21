@@ -60,6 +60,12 @@ The Customer Loyalty Rewards System treats reward points as financial liabilitie
 > 5. **Security Implication:** Even if an adversary obtains a full SQL database dump, they cannot perform offline dictionary attacks to uncover unscanned codes because they lack the `CODE_HMAC_SECRET_KEY` required to verify candidate codes.
 > 6. Plaintext codes exist in memory only during batch creation and export streaming, and are immediately flushed from memory.
 
+### 3.3 Batch Code Generation & Ephemeral Manifest Export Protocol
+- **Pessimistic Concurrency Guard:** The generation service locks the parent `Batch` row via `SELECT ... FOR UPDATE` before capacity validation. This ensures concurrent admin requests cannot over-generate codes beyond `batch.quantity`.
+- **In-Memory Staging (`_pending_exports`):** Because plaintext codes cannot be derived from database HMAC digests, generated codes and QR payloads are staged in a volatile, in-memory dictionary keyed by `batch_id`.
+- **One-Time Streaming Download:** When an authenticated administrator requests `GET /api/v1/admin/batches/{batch_id}/codes/export`, the CSV manifest (`serial_number,product_code,qr_payload`) is generated and streamed. The staged entry is popped and cleared immediately. Subsequent attempts return HTTP 400 Bad Request.
+- **Code Revocation Invariants:** An administrator may revoke an unredeemed code via `PATCH /api/v1/admin/codes/{code_id}/revoke`. If a code has already been claimed (`status == REDEEMED`), revocation is strictly rejected with HTTP 400 Bad Request to protect historical ledger consistency. Every revocation records a timestamp `revoked_at` and an immutable audit log entry.
+
 ---
 
 ## 4. One-Time Redemption & Concurrency Mechanics

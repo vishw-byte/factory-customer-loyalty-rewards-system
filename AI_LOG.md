@@ -194,3 +194,27 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - 31/31 Phase 4 tests passed on the first run.
   - 91/91 total repository tests passed in 14.89s (0 failures, 0 errors).
+
+---
+
+### Entry AI-LOG-09: Phase 5 — Secure Product Code Generation, Keyed HMAC Storage & Ephemeral Export
+- **Date & Timestamp:** 2026-11-21T23:25:00+05:30
+- **Interaction Phase:** Phase 5 (Secure Product Code Generation)
+- **User Request / Context:** Implement secure product code generation for authenticated administrators: high-entropy CSPRNG Crockford Base32 generator (80 bits true entropy, formatted `XXXX-XXXX-XXXX-XXXX`), keyed HMAC-SHA256 deterministic digestion with zero plaintext storage in the database, pessimistic row locking (`with_for_update()`) on `Batch` to prevent concurrent over-generation, one-time packaging manifest CSV export (`serial_number,product_code,qr_payload`) with immediate memory purging, code status listing, and code revocation (`REVOKED` state with `revoked_at` column, disallowing revocation of already claimed `REDEEMED` codes).
+- **Genuine AI Observations & Architectural Decisions:**
+  1. *Schema Addition for Code Revocation:* The Phase 2 `ProductCode` model had status `ACTIVE`, `REDEEMED`, `VOID`, `EXPIRED`, but lacked a dedicated `REVOKED` status and `revoked_at` timestamp. Rather than altering earlier migrations, a clean Alembic migration `004_add_revoked_at_to_product_codes.py` was created to add the `revoked_at` column and an index.
+  2. *Plaintext Storage vs. Manifest Export Dilemma:* Since raw codes are hashed using `HMAC-SHA256(key=CODE_HMAC_SECRET_KEY, msg=normalized_code)` and never stored in the database, subsequent retrieval of plaintext codes from the database is mathematically impossible. To provide the factory commercial packaging printer with the required manifest, generated plaintext codes and QR payloads are staged temporarily in an ephemeral in-memory dictionary (`_pending_exports`). Upon the administrator calling `GET /export`, the CSV is streamed, and the entry is popped and cleared immediately. A second attempt returns HTTP 400 Bad Request, guaranteeing zero persistent plaintext exposure.
+  3. *Irreversible Redemption Invariant:* Attempting to revoke a code that was already claimed and marked `REDEEMED` is explicitly forbidden (HTTP 400 Bad Request). Reversing a redeemed code through revocation would invalidate past ledger history without an audited customer debit transaction.
+  4. *Crockford Base32 Character Set & Entropy:* The alphabet `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (32 characters = 5 bits per character) yields $32^{16} = 2^{80} \approx 1.2 \times 10^{24}$ combinations, providing 80 bits of true entropy while completely omitting visual confusion between `0` / `O` and `1` / `I`.
+- **Implementation Deliverables:**
+  - `backend/app/core/generator.py`: `generate_product_code()`, `normalize_code()`, `is_valid_code_format()`, `generate_serial_number()`.
+  - `backend/app/core/hashing.py`: `compute_code_hash()`, `verify_code_hash()`.
+  - `backend/app/models/product_code.py`: Added `CodeStatus.REVOKED` and `revoked_at`.
+  - `backend/alembic/versions/004_add_revoked_at_to_product_codes.py`: Migration for `revoked_at`.
+  - `backend/app/schemas/code.py`: Pydantic request/response DTOs for generation, listing, and revocation.
+  - `backend/app/services/code_service.py`: Row locking on Batch, collision-safe generation, one-time export streaming, revocation and audit logging.
+  - `backend/app/api/v1/endpoints/batches.py` & `codes.py`: Generation, export, query, and revocation routes protected with `Depends(get_current_active_admin)`.
+  - `backend/tests/codes/`: 25 unit and integration tests.
+- **Verified Outcome:**
+  - 25/25 Phase 5 tests passed in 6.11s.
+  - Full backend test suite: **116/116 tests passed in 28.53s (0 failures, 0 errors)**.

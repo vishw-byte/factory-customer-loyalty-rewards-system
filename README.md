@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 4 - Product & Batch Management](https://img.shields.io/badge/Phase-4%20Products%20%26%20Batches%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 5 - Secure Product Code Generation](https://img.shields.io/badge/Phase-5%20Secure%20Code%20Generation%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -195,10 +195,11 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
-| **Backend (Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 7.62s** |
-| **Backend (Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.7s** |
+| **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 25 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, one-time CSV export, revocation tests | **25 passed in 6.11s** |
+| **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
+| **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **91 passed in 14.89s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **116 passed in 28.53s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -295,7 +296,54 @@ Batches represent manufacturing production runs for packaging physical boxes wit
 
 ---
 
-## 8. Project Documentation Index
+## 8. Secure Product Code Generation & Keyed HMAC Storage Architecture (Phase 5)
+
+Phase 5 introduces the high-entropy, zero-knowledge cryptographic product code generation engine and packaging manifest export pipeline.
+
+### 8.1 Cryptographic Entropy & Generator Specification
+- **Algorithm:** Cryptographically Secure Pseudorandom Number Generator (CSPRNG) via Python's standard library `secrets` module (utilizing OS kernel entropy pool `urandom`).
+- **Alphabet:** Crockford Base32 (`23456789ABCDEFGHJKLMNPQRSTUVWXYZ`), eliminating visually ambiguous characters (`0`, `O`, `1`, `I`).
+- **Entropy Math:** 16 characters partitioned into 4-character hyphenated chunks (`XXXX-XXXX-XXXX-XXXX`):
+  $$\text{Search Space} = 32^{16} = 2^{80} \approx 1.2089 \times 10^{24} \text{ combinations}$$
+  Providing **80 bits of true cryptographic entropy**, making offline brute-force guessing mathematically infeasible.
+- **Companion Serial Numbers:** Sequential high-entropy identifiers (e.g. `SN-2026-0000001`) generated alongside each code for packaging provenance and support lookups without exposing confidential tokens.
+
+### 8.2 Keyed HMAC-SHA256 Storage Architecture (Salt vs. Secret Key)
+> [!IMPORTANT]
+> **Zero Plaintext Persistence Guarantee:** Plaintext codes are **NEVER stored in the database, NEVER logged, and NEVER exposed in public API responses**.
+>
+> 1. Raw codes are generated in-memory.
+> 2. The system computes a deterministic message authentication digest:
+>    $$\text{code\_hash} = \text{HMAC-SHA256}(\text{key}=\text{CODE\_HMAC\_SECRET\_KEY}, \text{msg}=\text{normalized\_code})$$
+>    *(where `normalized_code` has hyphens/whitespace stripped and converted to uppercase).*
+> 3. The `CODE_HMAC_SECRET_KEY` is a 256-bit cryptographically secure secret loaded from server environment variables outside the database.
+> 4. Only the 64-character hex digest is stored in `product_codes.code_hash`. Even with a full database dump, an adversary cannot reconstruct unscanned codes.
+
+### 8.3 Concurrency Control & Row Locking
+- During code generation, the target `Batch` row is locked using `SELECT ... FOR UPDATE` within an atomic database transaction.
+- Prevents concurrent generation requests from exceeding remaining batch capacity (`batch.quantity - batch.generated_count`).
+- Automatically transitions batch status from `PENDING_GENERATION` or `DRAFT` to `ACTIVE` once codes are generated.
+
+### 8.4 One-Time Ephemeral Manifest Export Protocol
+- Plaintext codes cannot be recovered from database HMAC digests after generation.
+- Codes are temporarily held in an in-memory staging dictionary (`_pending_exports`) immediately following generation.
+- Authenticated administrators call `GET /api/v1/admin/batches/{batch_id}/codes/export` to stream a packaging CSV manifest (`serial_number,product_code,qr_payload`).
+- **Immediate In-Memory Purge:** The manifest stream pops and deletes the staged plaintext codes from RAM upon download. Subsequent calls return HTTP 400 Bad Request.
+
+### 8.5 Admin Code Management APIs
+
+| Method | Endpoint | Description | Invariants & Security Guards |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/admin/batches/{batch_id}/generate-codes` | Generate high-entropy codes for batch | Batch must exist, be active/pending, associated product must be active. Pessimistic row locking prevents over-generation. |
+| `GET` | `/api/v1/admin/batches/{batch_id}/codes/export` | One-time packaging CSV manifest stream | Streams `serial_number,product_code,qr_payload`. Purges plaintext from RAM immediately. Second call fails (400). |
+| `GET` | `/api/v1/admin/batches/{batch_id}/codes` | List generated codes for a batch | Paginated, filtered by status. Never returns plaintext code or HMAC hash. |
+| `GET` | `/api/v1/admin/codes` | Global code listing with search | Search by serial number, filter by status and batch. Returns safe DTOs only. |
+| `GET` | `/api/v1/admin/codes/{code_id}` | Detailed code view | Returns metadata, batch details, redemption/revocation timestamps. |
+| `PATCH` | `/api/v1/admin/codes/{code_id}/revoke` | Revoke a compromised or recalled code | Cannot revoke `REDEEMED` codes (400). Sets status to `REVOKED` and timestamps `revoked_at`. Emits audit log. |
+
+---
+
+## 9. Project Documentation Index
 
 | Document | Purpose & Description |
 | :--- | :--- |
@@ -316,9 +364,9 @@ Batches represent manufacturing production runs for packaging physical boxes wit
 
 ---
 
-## 9. Current Phase Status
+## 10. Current Phase Status
 
 > [!NOTE]
-> **Phase 4 (Product & Batch Management): COMPLETE & VERIFIED.**
-> All Product and Batch CRUD APIs, SKU and batch number uniqueness validation, non-empty/non-negative checks, date invariants, state machine transitions, safe deletion guards, and Alembic migration 003 have been implemented and verified with 31 automated tests (91 total repository tests passing).
-> High-entropy cryptographic QR code generation and manifest export commences in **Phase 5** following stakeholder review and formal sign-off.
+> **Phase 5 (Secure Product Code Generation): COMPLETE & VERIFIED.**
+> High-entropy CSPRNG Crockford Base32 generator (80 bits true entropy), keyed HMAC-SHA256 deterministic storage with zero plaintext persistence, pessimistic row locking (`with_for_update()`) capacity enforcement, one-time packaging manifest CSV export with immediate in-memory purge, code status management and non-redeemed revocation, and Alembic migration 004 have been implemented and verified with 25 automated tests (**116 total repository tests passing in 28.53s**).
+> Customer code scanning and redemption pipeline commences in **Phase 6** following stakeholder review and formal sign-off.

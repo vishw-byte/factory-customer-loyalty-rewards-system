@@ -29,7 +29,8 @@ backend/
 │   └── versions/                     # Migration script history
 │       ├── 001_initial_schema.py     # All 10 domain entities (Phase 2)
 │       ├── 002_add_refresh_tokens.py # Refresh tokens table & indexes (Phase 3)
-│       └── 003_add_product_image_url_and_nullable_batch_expiry.py # Product image & batch expiry (Phase 4)
+│       ├── 003_add_product_image_url_and_nullable_batch_expiry.py # Product image & batch expiry (Phase 4)
+│       └── 004_add_revoked_at_to_product_codes.py # Product code revoked_at column & index (Phase 5)
 ├── alembic.ini                       # Alembic CLI config
 ├── scripts/                          # Administrative and operational CLI scripts
 │   └── create_admin.py               # Idempotent superadmin CLI bootstrap script
@@ -46,8 +47,8 @@ backend/
 │   │           ├── __init__.py
 │   │           ├── auth.py           # Register, login, refresh, logout, /me (Phase 3)
 │   │           ├── products.py       # Product catalog CRUD (Admin) (Phase 4)
-│   │           ├── batches.py        # Batch creation, scheduling, status, deletion (Admin) (Phase 4)
-│   │           ├── codes.py          # Code claim, verification, manual entry (Customer)
+│   │           ├── batches.py        # Batch creation, status, code generation, manifest export (Admin) (Phases 4-5)
+│   │           ├── codes.py          # Admin code management, revocation, listing (Phase 5) & claim/verify (Phase 6)
 │   │           ├── wallet.py         # Wallet balance, transaction ledger (Customer)
 │   │           ├── rewards.py        # Catalogue browse & admin reward CRUD
 │   │           ├── redemptions.py    # Redemption creation (Customer) & fulfillment (Admin)
@@ -84,7 +85,7 @@ backend/
 │   │   ├── product.py                # ProductCreate, ProductUpdate, ProductStatusUpdate, ProductResponse (Phase 4)
 │   │   ├── batch.py                  # BatchCreate, BatchUpdate, BatchStatusUpdate, BatchResponse (Phase 4)
 │   │   ├── user.py                   # UserCreate, UserLogin, UserResponse, Token
-│   │   ├── code.py                   # CodeClaimRequest, CodeVerificationResponse
+│   │   ├── code.py                   # CodeGenerateRequest, CodeGenerateResponse, CodeResponse, CodeRevokeResponse (Phase 5)
 │   │   ├── wallet.py                 # WalletResponse, TransactionResponse
 │   │   ├── reward.py                 # RewardCreate, RewardResponse
 │   │   ├── redemption.py             # RedemptionCreate, RedemptionUpdate, RedemptionResponse
@@ -95,6 +96,7 @@ backend/
 │       ├── auth_service.py           # User registration, login, refresh rotation, admin creation (Phase 3)
 │       ├── product_service.py        # Product catalog CRUD, unique SKU, status management (Phase 4)
 │       ├── batch_service.py          # Batch scheduling, status state machine, safe deletion (Phase 4)
+│       ├── code_service.py           # Cryptographic code generation, batch capacity locking, ephemeral export (Phase 5)
 │       ├── claim_service.py          # Atomic verification, claim & ledger crediting
 │       ├── wallet_service.py         # Append-only ledger querying & mathematical balance invariant verification
 │       ├── redemption_service.py     # Stock deduction & order fulfillment state machine
@@ -110,6 +112,11 @@ backend/
 │   │   ├── conftest.py               # Test harness with mock admin/customer and products
 │   │   ├── test_products_api.py      # 13 tests for product CRUD, SKU uniqueness, status toggle, RBAC
 │   │   └── test_batches_api.py       # 18 tests for batch creation, date rules, state machine, safe delete
+│   ├── codes/                        # Phase 5 secure code generation test suite (25 automated tests)
+│   │   ├── __init__.py
+│   │   ├── conftest.py               # Fixtures with active product and scheduled batch
+│   │   ├── test_generator_hashing.py # 10 unit tests for 80-bit CSPRNG, Crockford Base32, HMAC-SHA256
+│   │   └── test_code_generation_api.py # 15 integration tests for code gen, one-time export, revocation, RBAC
 │   ├── test_health.py                # Health endpoint smoke tests
 │   ├── test_db_config.py             # Database engine & session lifecycle tests
 │   └── test_models.py                # All 10 domain models CRUD & constraint tests

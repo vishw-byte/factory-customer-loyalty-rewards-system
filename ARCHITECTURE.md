@@ -159,9 +159,10 @@ erDiagram
         uuid batch_id FK
         string serial_number UK
         string code_hash UK "HMAC-SHA256 Digest"
-        string status "ACTIVE | REDEEMED | VOID | EXPIRED"
+        string status "ACTIVE | REDEEMED | VOID | EXPIRED | REVOKED"
         uuid redeemed_by_id FK "Nullable"
         timestamp redeemed_at "Nullable"
+        timestamp revoked_at "Nullable"
         timestamp created_at
     }
 
@@ -391,3 +392,52 @@ stateDiagram-v2
 | **Batch** | Cannot reduce qty below generated | Batch Service Check | HTTP 400 Bad Request |
 | **Batch** | Safe Deletion (zero codes generated) | Batch Service Check & DB Foreign Key | HTTP 400 Bad Request |
 | **Both** | Admin-Only Access | FastAPI `get_current_active_admin` Guard | HTTP 403 Forbidden |
+
+---
+
+## 8. Cryptographic Code Generation & Ephemeral Manifest Export (Phase 5)
+
+### 8.1 Generation & One-Time Export Data Flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as Factory Administrator
+    participant API as FastAPI Router (/batches)
+    participant Svc as CodeService
+    participant Gen as Generator & Hasher
+    participant RAM as Volatile RAM (_pending_exports)
+    participant DB as PostgreSQL Database
+
+    Admin->>API: 1. POST /api/v1/admin/batches/{id}/generate-codes {count: N}
+    API->>Svc: generate_codes_for_batch(batch_id, count)
+    Svc->>DB: BEGIN TRANSACTION (READ COMMITTED)
+    Svc->>DB: SELECT * FROM batches WHERE id = :id FOR UPDATE
+    Note over Svc,DB: Pessimistic row lock serializes concurrent generators
+    alt Remaining capacity < count or batch inactive or product inactive
+        Svc-->>Admin: 400 Bad Request (Capacity / Inactive error)
+    else Capacity Available
+        loop For 1 .. count
+            Svc->>Gen: generate_product_code() [80-bit CSPRNG Base32]
+            Svc->>Gen: compute_code_hash(code, CODE_HMAC_SECRET_KEY)
+            Note over Gen: Deterministic HMAC-SHA256 digest
+            Svc->>Gen: generate_serial_number()
+        end
+        Svc->>DB: INSERT INTO product_codes (batch_id, serial, code_hash, status='ACTIVE')
+        Svc->>DB: UPDATE batches SET generated_count += count, status = 'ACTIVE'
+        Svc->>DB: COMMIT TRANSACTION
+        Svc->>RAM: Store plaintext [serial, code, qr_payload] in _pending_exports[batch_id]
+        Svc-->>Admin: 201 Created (count, batch_id, export_url)
+    end
+
+    Note over Admin,RAM: Packaging Manifest Download
+    Admin->>API: 2. GET /api/v1/admin/batches/{id}/codes/export
+    API->>Svc: export_codes_csv(batch_id)
+    alt Staged entry exists in _pending_exports
+        Svc->>RAM: _pending_exports.pop(batch_id)
+        Note over Svc,RAM: Plaintext codes immediately purged from memory!
+        Svc-->>Admin: 200 OK (text/csv streaming manifest)
+    else Entry already purged or not staged
+        Svc-->>Admin: 400 Bad Request ("Manifest already exported or not found")
+    end
+```
