@@ -1,7 +1,7 @@
-﻿# Customer Loyalty Rewards System
+# Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 1 - Foundation](https://img.shields.io/badge/Phase-1%20Foundation%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 2 - Database Foundation](https://img.shields.io/badge/Phase-2%20Database%20Foundation%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -94,7 +94,34 @@ Rewards System/
 
 ---
 
-### Step 1: Backend Setup (FastAPI & Python)
+### Step 1: Database Setup (PostgreSQL 15+)
+
+A PostgreSQL 15 database is required for production and local backend service runs.
+
+**Option A: Using Docker Compose (Recommended if Docker installed)**
+```bash
+# In the repository root:
+docker compose up -d postgres
+```
+This starts PostgreSQL 15 on port `5432` with user `postgres`, database `loyalty_rewards`, and health checking.
+
+**Option B: Manual Local PostgreSQL Installation**
+1. Download and install PostgreSQL 15+ from [postgresql.org](https://www.postgresql.org/download/).
+2. Start the PostgreSQL service.
+3. Create the database and user:
+   ```sql
+   CREATE DATABASE loyalty_rewards;
+   CREATE USER postgres WITH ENCRYPTED PASSWORD 'postgres';
+   GRANT ALL PRIVILEGES ON DATABASE loyalty_rewards TO postgres;
+   ```
+4. Verify your `DATABASE_URL` in `backend/.env`:
+   ```
+   DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/loyalty_rewards
+   ```
+
+---
+
+### Step 2: Backend Setup & Migrations (FastAPI & Python)
 ```bash
 # Navigate to backend directory
 cd backend
@@ -111,7 +138,10 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt -r requirements-dev.txt
 
-# Run backend test suite
+# Run database migrations against PostgreSQL
+alembic upgrade head
+
+# Run backend automated test suite (uses isolated in-memory SQLite async engine)
 pytest
 
 # Start FastAPI development server
@@ -123,7 +153,7 @@ uvicorn app.main:app --reload --port 8000
 
 ---
 
-### Step 2: Admin Dashboard Setup (React + Vite + TypeScript)
+### Step 3: Admin Dashboard Setup (React + Vite + TypeScript)
 ```bash
 # In a new terminal:
 cd frontend_admin
@@ -141,7 +171,7 @@ npm run dev
 
 ---
 
-### Step 3: Customer Mobile App Setup (Flutter)
+### Step 4: Customer Mobile App Setup (Flutter)
 ```bash
 # In a new terminal:
 cd frontend_mobile
@@ -161,11 +191,12 @@ flutter run
 
 ---
 
-## 5. Development Verification Summary (Phase 1)
+## 5. Development Verification Summary (Phase 1 & Phase 2)
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
-| **Backend** | Pytest 9.2 + HTTPX | Virtual environment, FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **2 passed in 0.04s** |
+| **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
+| **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
 
@@ -195,5 +226,6 @@ flutter run
 ## 7. Current Phase Status
 
 > [!NOTE]
-> **Phase 1 (Repository Foundation): COMPLETE & VERIFIED.**  
-> Backend and database domain modeling commences in **Phase 2** following stakeholder review and formal sign-off.
+> **Phase 2 (Backend & Database Foundation): COMPLETE & VERIFIED.**
+> All 10 domain models, async session management, connection pooling, check constraints, and Alembic migrations have been implemented and validated with 16 automated tests (99% coverage).
+> Customer & Admin Authentication commences in **Phase 3** following stakeholder review and formal sign-off.

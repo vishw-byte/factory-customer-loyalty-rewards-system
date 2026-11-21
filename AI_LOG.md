@@ -1,8 +1,8 @@
-﻿# AI Interaction & Decision Audit Log (AI_LOG.md)
+# AI Interaction & Decision Audit Log (AI_LOG.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.2.0  
-**Status:** Active Audit Log (Phase 1 Foundation Complete)  
+**Document Version:** 1.3.0
+**Status:** Active Audit Log (Phase 2 Database Foundation Complete)
 **Authors:** Senior Software Architect, Security Engineer, Product Manager  
 
 ---
@@ -108,10 +108,44 @@ This document maintains a transparent, chronologically ordered record of signifi
 
 ---
 
-### Entry AI-LOG-06: [RESERVED FOR PHASE 2/3 DATABASE & AUTH DOMAIN]
-- **Date & Timestamp:** *(Pending Phase 2/3 implementation)*
-- **Interaction Phase:** Phase 2 / Phase 3
-- **User Request / Context:** *(To be recorded during Phase 2 execution)*
+### Entry AI-LOG-06: Phase 2 — Database Foundation, SQLAlchemy 2.0 Async Models, & Asyncio Testing Harness
+- **Date & Timestamp:** 2026-11-21T19:55:00+05:30
+- **Interaction Phase:** Phase 2 (Backend and Database Foundation)
+- **User Request / Context:** Implement SQLAlchemy 2.0 async database connection, connection pooling, Alembic async migrations, and all 10 domain models with strict constraints (wallets, product_codes, rewards, etc.). Inspect local PostgreSQL availability and provide container fallback if unavailable. Verify with automated tests without implementing business logic or authentication.
+- **AI Initial Assessment & Technical Challenges Encountered:**
+  1. *Host Environment Inspection (PostgreSQL & Docker):* Inspection revealed that neither `psql` nor `docker` was installed/running on the Windows host.
+  2. *SQLAlchemy Asyncio Greenlet Dependency:* Attempting to run async database tests halted with:
+     ```
+     ImportError: The SQLAlchemy asyncio module requires that the Python 'greenlet' library is installed. In order to ensure this dependency is available, use the 'sqlalchemy[asyncio]' install target: 'pip install sqlalchemy[asyncio]'
+     ```
+  3. *Pytest-Asyncio 1.5+ Fixture Scope Mismatch:* Pytest-asyncio configured with `asyncio_default_fixture_loop_scope = "function"` rejected session-scoped async fixtures (`ScopeMismatch: You tried to access the function scoped fixture _function_scoped_runner with a session scoped request object`).
+  4. *SQLAlchemy 2.0 Read-Only Slotted Attributes on AsyncEngine:* In unit tests testing engine disposal and connectivity failure, attempting `patch.object(engine, "dispose")` raised `AttributeError: 'AsyncEngine' object attribute 'dispose' is read-only`.
+- **Correction & Remediation:**
+  1. *Dual Database Strategy:*
+     - Provided `docker-compose.yml` for optional containerized PostgreSQL 15 (`postgres:15-alpine`) with health checks, persistent volumes, and port 5432 mapping.
+     - Documented manual PostgreSQL installation steps in `README.md`.
+     - Integrated `aiosqlite` for isolated, hermetic, zero-external-dependency automated testing (`sqlite+aiosqlite:///:memory:`).
+     - Standardized primary and foreign key UUID fields on `from sqlalchemy import Uuid` (`as_uuid=True`, `default=uuid.uuid4`), ensuring clean cross-dialect portability without schema drift between PostgreSQL (native `UUID`) and SQLite (`TEXT/CHAR(32)`).
+  2. *Greenlet Asyncio Packaging:*
+     - Updated `backend/requirements.txt` to explicitly mandate `sqlalchemy[asyncio]>=2.0.35` and `greenlet>=3.1.0`.
+     - Installed `greenlet` in `backend/.venv`.
+  3. *Pytest Fixture Scoping:*
+     - Refactored `backend/tests/conftest.py` database fixtures to function scope, ensuring per-test schema creation (`create_all`), transaction rollback/session close, and teardown (`drop_all`) without cross-test leakage.
+  4. *Clean Engine Mocking:*
+     - Replaced direct in-place attribute mutation on the read-only `AsyncEngine` instance with module-level patching (`patch("app.db.session.engine", mock_engine)`).
+  5. *Domain Model Schema Conformity:*
+     - Aligned all test cases with canonical column names from [ARCHITECTURE.md](file:///c:/Rewards%20System/ARCHITECTURE.md) (`Product.default_points`, `Reward.title`, `Wallet.customer_id`, `FraudReason.RATE_LIMIT`, etc.).
+- **Verified Outcome:**
+  - 16/16 backend tests passed in 0.25 seconds.
+  - Test coverage across `app.models` and `app.db` reached 99% (all 10 domain models scored 100% test coverage).
+  - Clean `alembic/versions/001_initial_schema.py` migration script prepared for PostgreSQL deployment.
+
+---
+
+### Entry AI-LOG-07: [RESERVED FOR PHASE 3 AUTHENTICATION & SECURITY DOMAIN]
+- **Date & Timestamp:** *(Pending Phase 3 implementation)*
+- **Interaction Phase:** Phase 3 (Authentication & Authorization)
+- **User Request / Context:** *(To be recorded during Phase 3 execution)*
 - **AI Initial Proposal:** *(To be recorded during execution)*
 - **Identified Mistake / Technical Issue:** *(Document genuine AI error encountered during coding)*
 - **Correction & Remediation:** *(Document technical resolution)*
