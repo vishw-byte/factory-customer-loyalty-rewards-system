@@ -1,4 +1,4 @@
-﻿# Backend Architecture & Directory Structure (BACKEND_STRUCTURE.md)
+# Backend Architecture & Directory Structure (BACKEND_STRUCTURE.md)
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.1.0
@@ -28,7 +28,8 @@ backend/
 │   ├── script.py.mako                # Migration template
 │   └── versions/                     # Migration script history
 │       ├── 001_initial_schema.py     # All 10 domain entities (Phase 2)
-│       └── 002_add_refresh_tokens.py # Refresh tokens table & indexes (Phase 3)
+│       ├── 002_add_refresh_tokens.py # Refresh tokens table & indexes (Phase 3)
+│       └── 003_add_product_image_url_and_nullable_batch_expiry.py # Product image & batch expiry (Phase 4)
 ├── alembic.ini                       # Alembic CLI config
 ├── scripts/                          # Administrative and operational CLI scripts
 │   └── create_admin.py               # Idempotent superadmin CLI bootstrap script
@@ -44,8 +45,8 @@ backend/
 │   │       └── endpoints/
 │   │           ├── __init__.py
 │   │           ├── auth.py           # Register, login, refresh, logout, /me (Phase 3)
-│   │           ├── products.py       # Product catalog CRUD (Admin)
-│   │           ├── batches.py        # Batch creation, code generation, export (Admin)
+│   │           ├── products.py       # Product catalog CRUD (Admin) (Phase 4)
+│   │           ├── batches.py        # Batch creation, scheduling, status, deletion (Admin) (Phase 4)
 │   │           ├── codes.py          # Code claim, verification, manual entry (Customer)
 │   │           ├── wallet.py         # Wallet balance, transaction ledger (Customer)
 │   │           ├── rewards.py        # Catalogue browse & admin reward CRUD
@@ -80,9 +81,9 @@ backend/
 │   ├── schemas/                      # Pydantic v2 validation & response DTOs
 │   │   ├── __init__.py
 │   │   ├── auth.py                   # RegisterRequest, LoginRequest, RefreshRequest, TokenResponse (Phase 3)
+│   │   ├── product.py                # ProductCreate, ProductUpdate, ProductStatusUpdate, ProductResponse (Phase 4)
+│   │   ├── batch.py                  # BatchCreate, BatchUpdate, BatchStatusUpdate, BatchResponse (Phase 4)
 │   │   ├── user.py                   # UserCreate, UserLogin, UserResponse, Token
-│   │   ├── product.py                # ProductCreate, ProductUpdate, ProductResponse
-│   │   ├── batch.py                  # BatchCreate, BatchResponse, BatchSummary
 │   │   ├── code.py                   # CodeClaimRequest, CodeVerificationResponse
 │   │   ├── wallet.py                 # WalletResponse, TransactionResponse
 │   │   ├── reward.py                 # RewardCreate, RewardResponse
@@ -92,7 +93,8 @@ backend/
 │   └── services/                     # Pure business logic orchestrators
 │       ├── __init__.py
 │       ├── auth_service.py           # User registration, login, refresh rotation, admin creation (Phase 3)
-│       ├── batch_service.py          # Batch scheduling & parallel code generation
+│       ├── product_service.py        # Product catalog CRUD, unique SKU, status management (Phase 4)
+│       ├── batch_service.py          # Batch scheduling, status state machine, safe deletion (Phase 4)
 │       ├── claim_service.py          # Atomic verification, claim & ledger crediting
 │       ├── wallet_service.py         # Append-only ledger querying & mathematical balance invariant verification
 │       ├── redemption_service.py     # Stock deduction & order fulfillment state machine
@@ -104,6 +106,10 @@ backend/
 │   │   ├── conftest.py               # Auth test harness with SQLite static pool and mock users
 │   │   ├── test_security.py          # 22 security unit tests (bcrypt, JWT, token hashing)
 │   │   └── test_auth_api.py          # 22 integration tests (register, login, rotation, RBAC, 429)
+│   ├── products_batches/             # Phase 4 product and batch test suite (31 automated tests)
+│   │   ├── conftest.py               # Test harness with mock admin/customer and products
+│   │   ├── test_products_api.py      # 13 tests for product CRUD, SKU uniqueness, status toggle, RBAC
+│   │   └── test_batches_api.py       # 18 tests for batch creation, date rules, state machine, safe delete
 │   ├── test_health.py                # Health endpoint smoke tests
 │   ├── test_db_config.py             # Database engine & session lifecycle tests
 │   └── test_models.py                # All 10 domain models CRUD & constraint tests

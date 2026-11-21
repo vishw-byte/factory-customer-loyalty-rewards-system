@@ -172,3 +172,25 @@ This document maintains a transparent, chronologically ordered record of signifi
   - 22/22 authentication API integration tests passed.
   - Full backend test suite passed: **60/60 tests green** in 8.17s.
   - All Phase 3 requirements, database migration `002_add_refresh_tokens`, and admin CLI bootstrap verified.
+
+---
+
+### Entry AI-LOG-08: Phase 4 — Product Catalog & Production Batch State Machine
+- **Date & Timestamp:** 2026-11-21T22:50:00+05:30
+- **Interaction Phase:** Phase 4 (Product & Batch Management)
+- **User Request / Context:** Implement full product and batch management APIs for authenticated administrators: Product CRUD (`POST`, `GET`, `PUT`, `PATCH /status`), Batch CRUD (`POST`, `GET`, `PUT`, `PATCH /status`, `DELETE`), unique SKU and batch number checks, non-empty/non-negative input validation, date validation (manufacturing date not future, expiry date > manufacturing date), inactive product batch rejection, safe batch deletion (prevented if product codes exist), and full automated tests with admin RBAC enforcement.
+- **Genuine AI Observations & Architectural Decisions:**
+  1. *Schema Inconsistency on Product Image & Batch Expiry:* In Phase 2 `001_initial_schema.py`, `products` lacked an `image_url` column, and `batches.expiry_date` was defined as `nullable=False`. The Phase 4 specification required `image_url` (optional) and `expiry_date` (optional). Rather than modifying existing migration files retroactively (which would invalidate production deployment logs), a proper downstream Alembic migration `003_add_product_image_url_and_nullable_batch_expiry.py` was created to alter the tables cleanly.
+  2. *Batch Lifecycle State Machine Invariants:* Allowed status transitions were formally codified: `DRAFT` -> `{PENDING_GENERATION, VOID}`, `PENDING_GENERATION` -> `{DRAFT, ACTIVE, VOID}`, `ACTIVE` -> `{EXPIRED, VOID}`, `EXPIRED` -> `{VOID}`, with `VOID` designated as a strictly terminal state. Any illegal transition attempts return HTTP 400 Bad Request with descriptive transition guidance.
+  3. *Safe Batch Deletion Guard:* Batch deletion is guarded at two independent levels: (a) verifying `batch.generated_count == 0`, and (b) executing an explicit SQL count query against `product_codes` to ensure zero child records exist. If codes exist, deletion is rejected with HTTP 400 Bad Request, directing operators to mark the batch as `VOID` instead.
+  4. *Case-Insensitive Uniqueness & Search:* SKUs and batch numbers are automatically normalized via uppercase stripping in Pydantic schema validators, precluding whitespace or casing collisions.
+- **Remediation & Implementation:**
+  - Updated `Product` and `Batch` SQLAlchemy models.
+  - Created Alembic migration `003_add_product_image_url_and_nullable_batch_expiry.py`.
+  - Created `ProductCreate`, `ProductUpdate`, `ProductStatusUpdate`, `ProductResponse`, `BatchCreate`, `BatchUpdate`, `BatchStatusUpdate`, `BatchResponse` schemas.
+  - Implemented `product_service.py` and `batch_service.py` with full transactional safety.
+  - Implemented REST endpoints in `products.py` and `batches.py` with `get_current_active_admin` RBAC protection.
+  - Created 31 automated tests in `backend/tests/products_batches/` covering all edge cases, validations, state machine rules, and RBAC denials.
+- **Verified Outcome:**
+  - 31/31 Phase 4 tests passed on the first run.
+  - 91/91 total repository tests passed in 14.89s (0 failures, 0 errors).

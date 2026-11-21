@@ -1,4 +1,4 @@
-﻿# Quality Assurance & Testing Plan (TESTING_PLAN.md)
+# Quality Assurance & Testing Plan (TESTING_PLAN.md)
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.1.0
@@ -92,6 +92,46 @@ The Phase 3 automated test suite (`backend/tests/auth/`) comprises 44 tests acro
 | **TC-AUTH-33** | `test_auth_api.py::test_admin_access_to_me` | API | Admin accessing `/me` returns profile with `role="ADMIN"`. |
 | **TC-AUTH-34** | `test_auth_api.py::test_inactive_user_rejected` | API | Suspended/locked user is rejected with HTTP 403 Forbidden. |
 | **TC-AUTH-35** | `test_auth_api.py::test_login_rate_limiting` | API | 11th consecutive login attempt within 60 seconds returns HTTP 429 with `Retry-After`. |
+
+---
+
+### 3.1.2 Phase 4 Product & Batch Management Automated Test Suite
+
+The Phase 4 test suite (`backend/tests/products_batches/`) comprises 31 tests across product CRUD, batch scheduling, date invariants, state machine transitions, and RBAC security:
+
+| Test ID | Test File / Function | Scope | Assertion / Verification |
+| :--- | :--- | :--- | :--- |
+| **TC-PROD-01** | `test_products_api.py::test_admin_create_product_success` | API | Creates physical product with SKU, title, default points, returning HTTP 201 Created. |
+| **TC-PROD-02** | `test_products_api.py::test_admin_create_product_duplicate_sku` | API | Duplicate SKU returns HTTP 409 Conflict. |
+| **TC-PROD-03** | `test_products_api.py::test_admin_create_product_empty_name` | API | Empty or whitespace-only product name returns HTTP 422 Unprocessable Entity. |
+| **TC-PROD-04** | `test_products_api.py::test_admin_create_product_negative_points` | API | Points value $< 0$ returns HTTP 422. |
+| **TC-PROD-05** | `test_products_api.py::test_admin_get_product_success` | API | Fetches product details by UUID, returning HTTP 200 OK. |
+| **TC-PROD-06** | `test_products_api.py::test_admin_get_product_not_found` | API | Querying non-existent UUID returns HTTP 404 Not Found. |
+| **TC-PROD-07** | `test_products_api.py::test_admin_list_products_pagination_and_search` | API | Pagination and search across name, SKU, and category return matching items and page counts. |
+| **TC-PROD-08** | `test_products_api.py::test_admin_list_products_filter_active` | API | Filter by `is_active=true` vs `is_active=false`. |
+| **TC-PROD-09** | `test_products_api.py::test_admin_update_product_success` | API | Updates product title, description, and points, returning HTTP 200 OK. |
+| **TC-PROD-10** | `test_products_api.py::test_admin_update_product_duplicate_sku` | API | Updating SKU to an already existing SKU returns HTTP 409 Conflict. |
+| **TC-PROD-11** | `test_products_api.py::test_admin_update_product_status` | API | Toggling status active/inactive via PATCH `/status` succeeds. |
+| **TC-PROD-12** | `test_products_api.py::test_customer_denied_access_to_products` | RBAC | Customer accounts attempting product management receive HTTP 403 Forbidden. |
+| **TC-PROD-13** | `test_products_api.py::test_unauthenticated_denied_access_to_products` | Security | Unauthenticated requests receive HTTP 401 Unauthorized. |
+| **TC-BATCH-01** | `test_batches_api.py::test_admin_create_batch_success` | API | Schedules manufacturing batch for active product, returning HTTP 201 Created. |
+| **TC-BATCH-02** | `test_batches_api.py::test_admin_create_batch_optional_expiry_none` | API | Creating batch with `expiry_date=None` succeeds. |
+| **TC-BATCH-03** | `test_batches_api.py::test_admin_create_batch_nonexistent_product` | API | Non-existent product ID returns HTTP 404 Not Found. |
+| **TC-BATCH-04** | `test_batches_api.py::test_admin_create_batch_inactive_product` | API | Scheduling batch for inactive product returns HTTP 400 Bad Request. |
+| **TC-BATCH-05** | `test_batches_api.py::test_admin_create_batch_duplicate_batch_number` | API | Duplicate batch number returns HTTP 409 Conflict. |
+| **TC-BATCH-06** | `test_batches_api.py::test_admin_create_batch_quantity_zero_or_negative` | API | Quantity $\le 0$ returns HTTP 422 Unprocessable Entity. |
+| **TC-BATCH-07** | `test_batches_api.py::test_admin_create_batch_future_manufacturing_date` | API | Manufacturing date in the future returns HTTP 422. |
+| **TC-BATCH-08** | `test_batches_api.py::test_admin_create_batch_expiry_before_or_equal_manufacturing` | API | Expiry date $\le$ manufacturing date returns HTTP 422. |
+| **TC-BATCH-09** | `test_batches_api.py::test_admin_get_batch_success` | API | Returns batch details including nested product data. |
+| **TC-BATCH-10** | `test_batches_api.py::test_admin_get_batch_not_found` | API | Non-existent batch UUID returns HTTP 404 Not Found. |
+| **TC-BATCH-11** | `test_batches_api.py::test_admin_list_batches_filtering` | API | Filters batches by `product_id`, `status`, and `batch_number`. |
+| **TC-BATCH-12** | `test_batches_api.py::test_admin_update_batch_success` | API | Updates quantity, dates, and points override. |
+| **TC-BATCH-13** | `test_batches_api.py::test_admin_update_batch_status_valid_transitions` | State | Valid lifecycle transitions (`PENDING_GENERATION` -> `ACTIVE` -> `EXPIRED` -> `VOID`) succeed. |
+| **TC-BATCH-14** | `test_batches_api.py::test_admin_update_batch_status_invalid_transition` | State | Invalid transitions (e.g. `PENDING_GENERATION` -> `EXPIRED` or `VOID` -> `ACTIVE`) return HTTP 400. |
+| **TC-BATCH-15** | `test_batches_api.py::test_admin_delete_batch_without_codes` | API | Safely deletes batch with 0 codes (HTTP 204 No Content). |
+| **TC-BATCH-16** | `test_batches_api.py::test_admin_delete_batch_with_codes_rejected` | API | Deleting batch with generated codes is rejected (HTTP 400 Bad Request). |
+| **TC-BATCH-17** | `test_batches_api.py::test_customer_denied_access_to_batches` | RBAC | Customer accounts receive HTTP 403 Forbidden. |
+| **TC-BATCH-18** | `test_batches_api.py::test_unauthenticated_denied_access_to_batches` | Security | Unauthenticated requests receive HTTP 401 Unauthorized. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |

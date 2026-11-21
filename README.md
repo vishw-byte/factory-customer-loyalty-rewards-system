@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 3 - Authentication & Authorization](https://img.shields.io/badge/Phase-3%20Auth%20%26%20RBAC%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 4 - Product & Batch Management](https://img.shields.io/badge/Phase-4%20Products%20%26%20Batches%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -191,13 +191,14 @@ flutter run
 
 ---
 
-## 5. Development Verification Summary (Phases 1, 2, and 3)
+## 5. Development Verification Summary (Phases 1, 2, 3, and 4)
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
+| **Backend (Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 7.62s** |
 | **Backend (Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.7s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **60 passed in 8.17s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **91 passed in 14.89s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -255,7 +256,46 @@ The script validates password complexity, checks for existing admin accounts, an
 
 ---
 
-## 7. Project Documentation Index
+## 7. Product & Batch Management Architecture (Phase 4)
+
+The factory manufacturing and production catalog is managed through protected administrative REST endpoints:
+
+### 7.1 Admin Product Management APIs (`/api/v1/admin/products`)
+All routes require `Depends(get_current_active_admin)`. Unauthorized customer accounts receive HTTP 403 Forbidden.
+
+| Method | Endpoint | Description | Validation & Invariants |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/admin/products` | Create new physical product SKU | Unique SKU (409 on duplicate), non-empty title (422), non-negative points (422). |
+| `GET` | `/api/v1/admin/products` | List products with pagination & search | Pagination (`page`, `page_size`), text search across SKU, name, category, and `is_active` filter. |
+| `GET` | `/api/v1/admin/products/{id}` | Product details by UUID | Returns complete product metadata, timestamps, and active status (404 if not found). |
+| `PUT` | `/api/v1/admin/products/{id}` | Update product metadata | Validates SKU conflict with other products (409), non-empty name, non-negative points. |
+| `PATCH` | `/api/v1/admin/products/{id}/status` | Activate or deactivate product | Toggles `is_active`. Inactive products cannot have new manufacturing batches scheduled. |
+
+### 7.2 Admin Production Batch Management APIs (`/api/v1/admin/batches`)
+Batches represent manufacturing production runs for packaging physical boxes with loyalty tokens.
+
+| Method | Endpoint | Description | Validation & Invariants |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/admin/batches` | Schedule new production batch | Product must exist (404) and be active (400). Unique batch number (409). Quantity $> 0$ (422). Manufacturing date $\le$ today (422). Expiry date $>$ manufacturing date (422). |
+| `GET` | `/api/v1/admin/batches` | List batches with filtering | Filter by `product_id`, `status`, search by `batch_number`, with nested product summary. |
+| `GET` | `/api/v1/admin/batches/{id}` | Batch details with product | Returns batch progress metrics (`generated_count`, `claimed_count`) and nested product details. |
+| `PUT` | `/api/v1/admin/batches/{id}` | Update batch parameters | Unique batch number (409). Cannot reduce quantity below already generated codes (400). |
+| `PATCH` | `/api/v1/admin/batches/{id}/status` | Transition lifecycle status | Enforces authorized state machine transitions. Prevents transitions from terminal `VOID` state (400). |
+| `DELETE` | `/api/v1/admin/batches/{id}` | Safe batch deletion | Only allowed if `generated_count == 0` and zero child product codes exist. Rejected (400) if codes exist. |
+
+### 7.3 Batch State Machine
+```
+[DRAFT] ───────────────► [PENDING_GENERATION] ───────────────► [ACTIVE]
+   │                               │                              │
+   │                               │                              ▼
+   │                               │                          [EXPIRED]
+   ▼                               ▼                              │
+ [VOID] ◄─────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 8. Project Documentation Index
 
 | Document | Purpose & Description |
 | :--- | :--- |
@@ -276,9 +316,9 @@ The script validates password complexity, checks for existing admin accounts, an
 
 ---
 
-## 8. Current Phase Status
+## 9. Current Phase Status
 
 > [!NOTE]
-> **Phase 3 (Authentication and Authorization): COMPLETE & VERIFIED.**
-> All 5 auth APIs, JWT lifecycle, bcrypt password hashing, refresh-token rotation with reuse detection, Alembic migration 002, admin bootstrap CLI, RBAC dependencies, and in-process rate limiting have been implemented and verified with 44 automated tests (60 total repository tests passing).
-> Product, Batch, and QR Code generation commences in **Phase 4** following stakeholder review and formal sign-off.
+> **Phase 4 (Product & Batch Management): COMPLETE & VERIFIED.**
+> All Product and Batch CRUD APIs, SKU and batch number uniqueness validation, non-empty/non-negative checks, date invariants, state machine transitions, safe deletion guards, and Alembic migration 003 have been implemented and verified with 31 automated tests (91 total repository tests passing).
+> High-entropy cryptographic QR code generation and manifest export commences in **Phase 5** following stakeholder review and formal sign-off.

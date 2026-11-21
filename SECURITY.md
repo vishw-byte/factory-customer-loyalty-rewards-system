@@ -1,4 +1,4 @@
-﻿# Security Specification & Threat Model (SECURITY.md)
+# Security Specification & Threat Model (SECURITY.md)
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.1.0

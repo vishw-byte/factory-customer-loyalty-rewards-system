@@ -1,4 +1,4 @@
-﻿# System Architecture & Database Design (ARCHITECTURE.md)
+# System Architecture & Database Design (ARCHITECTURE.md)
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.1.0
@@ -133,6 +133,7 @@ erDiagram
         string category
         integer default_points
         string packaging_type
+        string image_url "Nullable"
         boolean is_active
         timestamp created_at
         timestamp updated_at
@@ -146,9 +147,9 @@ erDiagram
         integer generated_count
         integer claimed_count
         integer points_override
-        string status "DRAFT | GENERATING | ACTIVE | EXPIRED | VOID"
+        string status "DRAFT | PENDING_GENERATION | ACTIVE | EXPIRED | VOID"
         date manufacturing_date
-        date expiry_date
+        date expiry_date "Nullable"
         timestamp created_at
         timestamp updated_at
     }
@@ -353,3 +354,40 @@ sequenceDiagram
         Svc-->>Client: 401 Unauthorized ("Invalid or expired refresh token")
     end
 ```
+
+---
+
+## 7. Product & Batch Management Lifecycle & State Transitions
+
+### 7.1 Production Batch State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> DRAFT: Batch Draft Created
+    [*] --> PENDING_GENERATION: Batch Scheduled Directly
+    DRAFT --> PENDING_GENERATION: Ready for Production
+    DRAFT --> VOID: Cancelled
+    PENDING_GENERATION --> ACTIVE: Codes Generated & Activated
+    PENDING_GENERATION --> DRAFT: Rescheduled
+    PENDING_GENERATION --> VOID: Production Cancelled
+    ACTIVE --> EXPIRED: Expiry Date Reached
+    ACTIVE --> VOID: Recalled / Invalidated
+    EXPIRED --> VOID: Disposed
+    VOID --> [*]: Terminal State
+```
+
+### 7.2 Business Constraints & Validation Matrix
+
+| Entity | Constraint | Enforcement Layer | Failure Status |
+| :--- | :--- | :--- | :--- |
+| **Product** | `sku` uniqueness | Database Unique Index & Service Check | HTTP 409 Conflict |
+| **Product** | `name` non-empty | Pydantic Schema Validator | HTTP 422 Unprocessable |
+| **Product** | `default_points >= 0` | Schema Validator & DB Check Constraint | HTTP 422 Unprocessable |
+| **Batch** | `batch_number` uniqueness | Database Unique Index & Service Check | HTTP 409 Conflict |
+| **Batch** | Product active requirement | Batch Service Check | HTTP 400 Bad Request |
+| **Batch** | `quantity > 0` | Pydantic Schema Validator | HTTP 422 Unprocessable |
+| **Batch** | `manufacturing_date <= today` | Pydantic Schema Validator | HTTP 422 Unprocessable |
+| **Batch** | `expiry_date > manufacturing_date` | Pydantic Model Validator | HTTP 422 Unprocessable |
+| **Batch** | Cannot reduce qty below generated | Batch Service Check | HTTP 400 Bad Request |
+| **Batch** | Safe Deletion (zero codes generated) | Batch Service Check & DB Foreign Key | HTTP 400 Bad Request |
+| **Both** | Admin-Only Access | FastAPI `get_current_active_admin` Guard | HTTP 403 Forbidden |
