@@ -1,9 +1,9 @@
-# Backend Architecture & Directory Structure (BACKEND_STRUCTURE.md)
+﻿# Backend Architecture & Directory Structure (BACKEND_STRUCTURE.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Software Architect, Senior Backend Engineer  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Software Architect, Senior Backend Engineer
 
 ---
 
@@ -15,6 +15,7 @@ The backend is built with **FastAPI** following a **Clean / Modular Domain-Drive
 3. **Strict Schema Separation:** Distinct Pydantic v2 schemas for Request DTOs, Response DTOs, and Database ORM entities.
 4. **Pessimistic Concurrency for Financial Integrity:** Database transactions explicitly use row-level locking (`with_for_update()`) to prevent race conditions during code claims and wallet debits.
 5. **Robust Error Envelope:** Standardized JSON error response structure across all API endpoints.
+6. **Keyed Cryptographic Security:** Product codes are validated via keyed HMAC-SHA256 digests (`CODE_HMAC_SECRET_KEY`) stored in server environment memory, never in the database.
 
 ---
 
@@ -52,10 +53,10 @@ backend/
 │   │   ├── __init__.py
 │   │   ├── config.py                 # Pydantic Settings (Environment variables)
 │   │   ├── security.py               # Bcrypt password hashing, JWT creation/verification
-│   │   ├── hashing.py                # HMAC-SHA256 salted code hashing
-│   │   ├── generator.py              # CSPRNG alphanumeric code & serial generation
+│   │   ├── hashing.py                # Keyed HMAC-SHA256 code hashing (using CODE_HMAC_SECRET_KEY)
+│   │   ├── generator.py              # CSPRNG Crockford Base32 code & serial generation
 │   │   ├── qr_service.py             # QR image rendering (PNG/SVG) and ZIP streaming
-│   │   ├── rate_limit.py             # Memory/Redis rate limiting middleware
+│   │   ├── rate_limit.py             # Progressive throttling & endpoint-scoped rate limiting
 │   │   └── exceptions.py             # Custom domain exception classes & handlers
 │   ├── db/                           # Database connection & base models
 │   │   ├── __init__.py
@@ -89,9 +90,9 @@ backend/
 │       ├── auth_service.py           # User authentication & token management
 │       ├── batch_service.py          # Batch scheduling & parallel code generation
 │       ├── claim_service.py          # Atomic verification, claim & ledger crediting
-│       ├── wallet_service.py         # Ledger querying & balance audit reconciliation
+│       ├── wallet_service.py         # Append-only ledger querying & mathematical balance invariant verification
 │       ├── redemption_service.py     # Stock deduction & order fulfillment state machine
-│       └── fraud_service.py          # Suspicious activity scoring & rate limit enforcement
+│       └── fraud_service.py          # Progressive backoff, anomaly scoring & rate limit enforcement
 ├── tests/
 │   ├── conftest.py                   # Pytest fixtures (Test DB, HTTPX async client, auth headers)
 │   ├── unit/                         # Unit tests
@@ -100,7 +101,7 @@ backend/
 │   └── integration/                  # Integration tests
 │       ├── test_auth_api.py          # Customer & Admin login tests
 │       ├── test_batch_generation.py  # Batch code generation & export
-│       ├── test_code_claim.py        # Valid, invalid, and expired code claims
+│       ├── test_code_claim.py        # Valid, invalid, throttled, and expired code claims
 │       ├── test_concurrency.py       # Multi-threaded race condition double-spend test
 │       ├── test_wallet_ledger.py     # Credit/Debit transactions and balance invariant
 │       └── test_redemptions.py       # Reward redemption & stock lock tests
@@ -180,10 +181,25 @@ All endpoints follow a deterministic envelope for errors to ensure consistent ha
 }
 ```
 
+### 4.3 Rate Limit / Cooldown Response Example (HTTP 429 Too Many Requests)
+```json
+{
+  "success": false,
+  "error": {
+    "code": "SCAN_COOLDOWN_ACTIVE",
+    "message": "Too many failed code claim attempts. Please wait 15 minutes before attempting to claim another code.",
+    "details": {
+      "retry_after_seconds": 900,
+      "cooldown_until": "2026-11-21T19:25:00Z"
+    }
+  }
+}
+```
+
 ---
 
 ## 5. Background Task Processing Strategy
 
 To support generating up to 50,000 codes without stalling API worker threads:
 1. Small batches ($\le 1,000$ codes): Generated synchronously within the request using bulk insertion (`session.execute(insert(ProductCode).values(...))`).
-2. Large batches ($> 1,000$ codes): Offloaded to FastAPI `BackgroundTasks` (or Celery/ARQ for distributed scale). The batch status transitions to `GENERATING`, and the admin polls or receives status updates until `ACTIVE`.
+2. Large batches ($> 1,000$ codes): Offloaded to FastAPI `BackgroundTasks`. The batch status transitions to `GENERATING`, and the admin receives status updates until `ACTIVE`.

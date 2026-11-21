@@ -1,9 +1,9 @@
-# System Architecture & Database Design (ARCHITECTURE.md)
+﻿# System Architecture & Database Design (ARCHITECTURE.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Software Architect, Security Engineer  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Software Architect, Security Engineer
 
 ---
 
@@ -34,8 +34,8 @@ flowchart TD
 
         subgraph CoreServices["Domain Services"]
             TokenGen["Cryptographic Token Generator<br/>(CSPRNG / Base32)"]
-            Hasher["Code Hasher<br/>(HMAC-SHA256)"]
-            LedgerService["Double-Entry Ledger Engine"]
+            Hasher["Keyed Code Hasher<br/>(HMAC-SHA256)"]
+            LedgerService["Append-Only Ledger Engine<br/>(Invariant Auditor)"]
             FraudEngine["Anti-Fraud & Anomaly Detector"]
             QRRenderer["Server-Side QR Generator<br/>(qrcode-pil)"]
         end
@@ -47,7 +47,7 @@ flowchart TD
         PGBatches[("batches")]
         PGCodes[("product_codes<br/>(Indexed code_hash)")]
         PGWallets[("wallets")]
-        PGLedger[("wallet_transactions<br/>(Immutable)")]
+        PGLedger[("wallet_transactions<br/>(Immutable Append-Only)")]
         PGRewards[("rewards")]
         PGRedemptions[("redemptions")]
         PGFraudLogs[("fraud_logs")]
@@ -248,11 +248,11 @@ erDiagram
 2. **Pessimistic Concurrency & Non-Negative Balances:**
    - `wallets.balance >= 0`: Check constraint at the database schema level ensures no race condition can ever make a wallet balance negative.
    - `rewards.stock_quantity >= 0`: Check constraint ensures stock cannot be oversold.
-3. **Double-Entry Ledger Auditability:**
-   - The `wallet_transactions` table is append-only. No `UPDATE` or `DELETE` operations are permitted on this table by the application ORM.
+3. **Append-Only Transaction Ledger & Audit Invariant:**
+   - The `wallet_transactions` table is strictly append-only. No `UPDATE` or `DELETE` operations are permitted on this table by the application ORM.
    - Mathematical invariant:
-     $$\text{wallets.balance} = \sum_{\text{txn} \in \text{transactions}} \text{txn.amount}$$
-   - Scheduled / on-demand audit scripts recalculate sum of transactions and verify parity with `wallets.balance`.
+     $$\text{wallets.balance} \equiv \sum_{\text{txn} \in \text{transactions}} \text{txn.amount}$$
+   - Scheduled and on-demand audit scripts recalculate the sum of transactions and verify parity with `wallets.balance`. Any discrepancy triggers an immediate administrative security alarm.
 
 ---
 
@@ -270,7 +270,7 @@ erDiagram
               v (Internal Network / Docker Network)
 [FastAPI Uvicorn Workers: Port 8000]
     - Request Logging
-    - Token Bucket Rate Limiting
+    - Token Bucket Rate Limiting (Progressive Throttling)
     - Pydantic Schema Parsing
     - Async Route Handlers
               |
@@ -289,5 +289,5 @@ erDiagram
 | :--- | :--- | :--- | :--- |
 | **Public Internet** | Mobile Users, Web Browsers | Public | N/A |
 | **DMZ / Ingress** | Nginx / Caddy Reverse Proxy | TLS Handshake, Public HTTPS | Public HTTPS (443) |
-| **Application Enclave** | FastAPI Backend Service | JWT Secret, HMAC Secret, Business Logic | Proxy Only (Internal 8000) |
-| **Data Enclave** | PostgreSQL Database | Salted Hashes, User Data, Financial Ledger | Backend Service Only (Internal 5432) |
+| **Application Enclave** | FastAPI Backend Service | JWT Secret, `CODE_HMAC_SECRET_KEY`, Business Logic | Proxy Only (Internal 8000) |
+| **Data Enclave** | PostgreSQL Database | Keyed HMAC Digests, User Data, Append-Only Ledger | Backend Service Only (Internal 5432) |

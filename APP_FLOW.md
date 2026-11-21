@@ -1,9 +1,9 @@
-# Application Workflows & User Journeys (APP_FLOW.md)
+﻿# Application Workflows & User Journeys (APP_FLOW.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Software Architect, Product Manager  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Software Architect, Product Manager
 
 ---
 
@@ -76,7 +76,7 @@ sequenceDiagram
 
     App->>App: Normalize Code (Trim, Strip hyphens, Uppercase)
     App->>API: POST /api/v1/codes/claim { code: "..." }
-    Note over API: Compute Salted SHA-256 Hash
+    Note over API: Compute Keyed HMAC-SHA256 Digest (CODE_HMAC_SECRET_KEY)
 
     API->>DB: BEGIN TRANSACTION (Read Committed)
     API->>DB: SELECT * FROM product_codes WHERE code_hash = :hash FOR UPDATE
@@ -86,6 +86,11 @@ sequenceDiagram
         API->>DB: COMMIT
         API-->>App: 404 Not Found {"detail": "Invalid product code"}
         App->>Customer: Display Error Dialog (Invalid Code)
+    else Repeated Failures Exceeded (>5 in 15m)
+        API->>DB: INSERT INTO fraud_logs (attempted_hash, reason='RATE_LIMIT')
+        API->>DB: COMMIT
+        API-->>App: 429 Too Many Requests {"detail": "Claim cooldown active for 15 minutes"}
+        App->>Customer: Display Cooldown Card (Account remains active; claim paused)
     else Code Status == 'REDEEMED'
         API->>DB: INSERT INTO fraud_logs (attempted_hash, reason='ALREADY_CLAIMED')
         API->>DB: COMMIT
@@ -100,7 +105,7 @@ sequenceDiagram
         API->>DB: UPDATE wallets SET balance = balance + :points WHERE customer_id=:user_id
         API->>DB: INSERT INTO wallet_transactions (wallet_id, amount, type='CREDIT', ...)
         API->>DB: COMMIT
-        API-->>App: 200 OK { "product": "...", "points_earned": 50, "new_balance": 350 }
+        API-->>App: 200 OK { "product": "...", "points_awarded": 50, "new_balance": 350 }
         App->>Customer: Play Success Animation & Confetti (+50 Points Added!)
         App->>App: Invalidate/Update Wallet Riverpod Provider
     end
@@ -176,16 +181,16 @@ sequenceDiagram
     API->>DB: INSERT INTO batches (batch_number, product_id, quantity, status='PENDING_GENERATION')
     DB-->>API: Batch Created
     API-->>Web: 201 Created { batch_id, status: "PENDING_GENERATION" }
-    
+
     Admin->>Web: Click "Generate Codes & QR Manifest"
     Web->>API: POST /api/v1/batches/{id}/generate
     API->>Worker: Enqueue Code Generation Task
 
-    Note over Worker: Generate 5,000 CSPRNG Codes<br/>Compute Salted SHA-256 Hashes<br/>Bulk Insert Hashes to DB in Chunks
+    Note over Worker: Generate 5,000 CSPRNG Base32 Codes<br/>Compute Keyed HMAC-SHA256 Hashes<br/>Bulk Insert Hashes to DB in Chunks
     Worker->>DB: Bulk INSERT INTO product_codes (batch_id, serial_number, code_hash, status='ACTIVE')
     Worker->>DB: UPDATE batches SET status='ACTIVE', generated_count=5000
-    
-    Web->>API: Poll / WebSocket: GET /batches/{id}/status
+
+    Web->>API: Poll / Status: GET /batches/{id}/status
     API-->>Web: { status: "ACTIVE", generated_count: 5000 }
     Web->>Admin: Show "Generation Complete" & Enable Export Buttons
 
@@ -203,11 +208,11 @@ sequenceDiagram
 stateDiagram-v2
     [*] --> PENDING: Customer Redeems Reward (Points Debited)
     PENDING --> APPROVED: Admin Reviews & Confirms Address / Eligibility
-    PENDING --> REJECTED: Admin Rejects (Suspicious activity / Invalid address)
-    
+    PENDING --> REJECTED: Admin Rejects (Invalid address / Suspicious activity)
+
     REJECTED --> [*]: Points Automatically Refunded to Customer Wallet
     APPROVED --> SHIPPED: Factory Ships Item & Enters Tracking Number
-    SHIPPED --> DELIVERED: Carrier Confirms Delivery or 14-Day Auto-Close
+    SHIPPED --> DELIVERED: Carrier Confirms Delivery or Confirmation
     DELIVERED --> [*]: Order Completed
 ```
 
@@ -218,17 +223,17 @@ stateDiagram-v2
 ```mermaid
 flowchart TD
     A[Telemetry Event: Failed Scan / Velocity Trigger] --> B{Check Violation Threshold}
-    B -->|Failed Scans > 5 in 15m| C[Temporarily Block IP / Account for 30m]
+    B -->|Failed Claims > 5 in 15m| C[Cooldown on /codes/claim Endpoint (15m, HTTP 429)]
     B -->|Rapid Geo-Hop or Bulk Batch Probe| D[Flag Account: SUSPICIOUS]
-    B -->|Single Typo / Routine Error| E[Log to fraud_logs & Allow Retry]
+    B -->|Single Typo / Routine Error| E[Log to fraud_logs & Allow Progressive Retry]
 
     C --> F[Insert incident into fraud_logs]
     D --> F
     F --> G[Real-time Admin Security Dashboard Alert]
 
-    G --> H{Admin Investigation}
-    H -->|False Positive| I[Clear Flag & Unblock Account]
-    H -->|Malicious Abuse Confirmed| J[Permanently Lock User Account]
+    G --> H{Admin Manual Investigation}
+    H -->|False Positive / User Typo| I[Clear Flag & Reset Claim Cooldown]
+    H -->|Malicious Abuse Confirmed| J[Permanently Suspend User Account]
     J --> K[Void Any Unclaimed Codes From Compromised Batch]
     K --> L[Audit Trail Recorded in audit_logs]
 ```

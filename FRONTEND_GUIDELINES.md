@@ -1,9 +1,9 @@
-# Frontend Architectural Guidelines (FRONTEND_GUIDELINES.md)
+﻿# Frontend Architectural Guidelines (FRONTEND_GUIDELINES.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Software Architect, Lead Frontend Engineer  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Software Architect, Lead Frontend Engineer
 
 ---
 
@@ -65,10 +65,12 @@ frontend_mobile/lib/
 - **Redirect Guards:** Automatically redirect unauthenticated users to `/login`. If an authenticated user attempts to access `/login`, redirect to `/home`.
 - **ShellRoute for Bottom Navigation:** Keep bottom navigation bar persistent across `/home`, `/scan`, `/wallet`, and `/rewards`.
 
-### 4. Networking with Dio & Token Interceptor
+### 4. Networking with Dio & Error Normalization
 - **Interceptors:**
   - `AuthInterceptor`: Injects `Authorization: Bearer <token>` from `SecureStorageService`.
   - `RefreshTokenInterceptor`: Catches HTTP 401, attempts token refresh via `/auth/refresh`, and transparently replays queued failed requests.
+- **Handling Cooldown (HTTP 429):**
+  - When the `/codes/claim` endpoint returns HTTP 429 (`SCAN_COOLDOWN_ACTIVE`), the app displays a countdown timer on the claim screen without logging out the user or blocking access to their wallet balance.
 - **Timeouts:** Connect timeout = 10s, Receive timeout = 15s.
 
 ### 5. Camera & Scanner Guidelines (Mobile Scanner)
@@ -134,4 +136,4 @@ frontend_admin/src/
 - **Color Tokens:**
   - Primary: Deep Factory Indigo (`#1E293B` / `#0F172A`)
   - Accent / Brand: High-Visibility Amber (`#F59E0B`)
-  - Semantic Status: Emerald (`#10B981` - Claimed/Active), Rose (`#F43F5E` - Fraud/Revoked), Amber (`#F59E0B` - Pending).
+  - Semantic Status: Emerald (`#10B981` - Claimed/Active), Rose (`#EF4444` - Fraud/Revoked), Amber (`#F59E0B` - Pending/Cooldown).

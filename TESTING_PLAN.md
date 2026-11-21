@@ -1,9 +1,9 @@
-# Quality Assurance & Testing Plan (TESTING_PLAN.md)
+﻿# Quality Assurance & Testing Plan (TESTING_PLAN.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior QA Engineer, Security Engineer, Software Architect  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior QA Engineer, Security Engineer, Software Architect
 
 ---
 
@@ -49,7 +49,7 @@ The testing architecture guarantees software correctness, high-entropy cryptogra
 | **TC-FUNC-03** | Auth | Valid credentials | `POST /auth/login` with correct email & password | Returns HTTP 200 OK with access and refresh tokens. |
 | **TC-FUNC-04** | Auth | Invalid credentials | `POST /auth/login` with incorrect password | Returns HTTP 401 Unauthorized; passwords checked in constant time. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
-| **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG codes; hashes stored in DB; batch status becomes `ACTIVE`. |
+| **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |
 | **TC-FUNC-08** | Code Claim | Active code, authenticated user | `POST /codes/claim` with valid code string | Code marked `REDEEMED`, wallet balance increases by product points, returns 200 OK. |
 | **TC-FUNC-09** | Ledger | Successful claim | Inspect `wallet_transactions` after TC-FUNC-08 | Ledger contains immutable `CREDIT` record with `balance_after` matching wallet. |
@@ -66,7 +66,7 @@ The testing architecture guarantees software correctness, high-entropy cryptogra
 | Test ID | Threat / Condition | Execution Method | Expected Security Outcome |
 | :--- | :--- | :--- | :--- |
 | **TC-SEC-01** | **Race Condition / Double Spend** | Spawn 20 asynchronous concurrent requests (`asyncio.gather`) attempting to claim the **exact same code** simultaneously with different authenticated users. | **Zero Duplicate Issuance:** Exactly 1 request succeeds with HTTP 200 and points credited. 19 requests fail with HTTP 409 Conflict ("Already Redeemed"). Database balance increases by points for exactly 1 user. |
-| **TC-SEC-02** | **Brute-Force Code Enumeration** | Send 10 rapid randomized code claim requests with nonexistent codes within 30 seconds from a single IP/User. | Requests 1–5 return HTTP 404 Not Found and log events to `fraud_logs`. Request 6 onwards is blocked with HTTP 429 Too Many Requests. Account is placed in cool-down. |
+| **TC-SEC-02** | **Brute-Force & DoS Immunity** | Send 10 rapid randomized code claim requests with nonexistent codes within 30 seconds from a single IP/User. | Requests 1–5 return HTTP 404 Not Found and log events to `fraud_logs`. Request 6 onwards is blocked with HTTP 429 Too Many Requests (claim cooldown). **User account remains fully able to log in, view wallet balance, and browse rewards, confirming immunity to third-party denial of service locking.** |
 | **TC-SEC-03** | **Expired Batch Redemption** | Attempt to claim a valid code from a batch whose `expiry_date` is in the past. | Request rejected with HTTP 400 Bad Request ("Product batch expired"). Code status remains unredeemed; wallet balance unchanged. |
 | **TC-SEC-04** | **Negative Balance Exploit** | Attempt concurrent redemption requests where total cost exceeds wallet balance (e.g. balance 300 pts, dispatch two simultaneous 200-point redemptions). | Pessimistic lock (`SELECT balance FROM wallets FOR UPDATE`) serializes the transactions. Request 1 succeeds (balance becomes 100). Request 2 fails with HTTP 400 Insufficient Balance. |
 | **TC-SEC-05** | **Zero Inventory Oversell** | Trigger 5 concurrent redemptions for a reward item with `stock_quantity = 1`. | Exactly 1 redemption succeeds and stock becomes 0. Remaining 4 requests fail with HTTP 400 Out of Stock. |
@@ -120,5 +120,5 @@ sequenceDiagram
 
 1. **Unit & Integration Suite:** 100% test pass rate across all functional test cases (`pytest backend/tests`).
 2. **Concurrency Verification:** Zero double-spend occurrences in 50 parallel execution threads (`TC-SEC-01`).
-3. **Ledger Reconciliation:** Invariant check $\sum \text{transactions} \equiv \text{wallet.balance}$ passes across all simulated accounts.
+3. **Ledger Reconciliation:** Invariant check $\text{wallets.balance} \equiv \sum \text{transactions.amount}$ passes across all simulated accounts.
 4. **Code Coverage Target:** $> 85\%$ backend line coverage on core business logic (`services/` and `core/`).

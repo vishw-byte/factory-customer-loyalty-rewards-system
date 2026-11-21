@@ -1,9 +1,9 @@
-# Phase-Wise Implementation Roadmap (IMPLEMENTATION_PLAN.md)
+﻿# Phase-Wise Implementation Roadmap (IMPLEMENTATION_PLAN.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Software Architect, Technical Project Manager  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Software Architect, Technical Project Manager
 
 ---
 
@@ -12,7 +12,7 @@
 The Customer Loyalty Rewards System is planned across 14 discrete, sequential phases (Phase 0 through Phase 13). Each phase has concrete deliverables, technical tasks, and strict acceptance criteria.
 
 ```
-[Phase 0: Planning & Documentation]  <-- CURRENT PHASE
+[Phase 0: Planning & Documentation]  <-- CURRENT PHASE (AUDITED)
        |
 [Phase 1: Repository Foundation]
        |
@@ -22,11 +22,11 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
        |
 [Phase 4: Products & Production Batches]
        |
-[Phase 5: Cryptographic QR Code Generation & Export]
+[Phase 5: Keyed Cryptographic QR Code Generation & Export]
        |
 [Phase 6: Product Verification & Anti-Fraud Engine]
        |
-[Phase 7: Customer Digital Wallet & Double-Entry Ledger]
+[Phase 7: Customer Digital Wallet & Append-Only Ledger]
        |
 [Phase 8: Rewards Catalogue & Redemption Fulfillment]
        |
@@ -68,7 +68,7 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
 ### Phase 2: Backend and Database Foundation
 - **Goal:** Configure PostgreSQL connection pooling, Alembic migration pipeline, and declarative SQLAlchemy 2.0 base models.
 - **Deliverables:**
-  - `backend/app/core/config.py`: Pydantic settings loading `.env`.
+  - `backend/app/core/config.py`: Pydantic settings loading `.env` (including `CODE_HMAC_SECRET_KEY` and configurable `POINT_ESTIMATED_VALUE_USD`).
   - `backend/app/db/session.py`: Async engine (`asyncpg`) and async session factory.
   - Initial SQLAlchemy base models: `User`, `Product`, `Batch`, `ProductCode`, `Wallet`, `WalletTransaction`, `Reward`, `Redemption`, `FraudLog`, `AuditLog`.
   - Initial Alembic migration (`001_initial_schema.py`) generating all tables and indexes.
@@ -100,10 +100,10 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
 ---
 
 ### Phase 5: Cryptographic QR Code Generation & Batch Manifest Export
-- **Goal:** Implement the high-entropy CSPRNG code generator, salted SHA-256 digestion, and packaging export engine.
+- **Goal:** Implement the high-entropy CSPRNG Crockford Base32 code generator, keyed HMAC-SHA256 digestion (using `CODE_HMAC_SECRET_KEY`), and packaging export engine.
 - **Deliverables:**
   - `backend/app/core/generator.py`: Generates Crockford Base32 16-character alphanumeric tokens (`XXXX-XXXX-XXXX-XXXX`) and sequential serial numbers (`SN-YYYY-NNNNNN`).
-  - `backend/app/core/hashing.py`: Computes `HMAC-SHA256(key=SALT, msg=code)`.
+  - `backend/app/core/hashing.py`: Computes `HMAC-SHA256(key=CODE_HMAC_SECRET_KEY, msg=normalized_code)`.
   - Background task worker: Batch code generation storing hashes in bulk into `product_codes`.
   - Export service: `GET /api/v1/batches/{id}/export` streaming a `.zip` archive containing:
     1. `manifest.csv` (`serial_number, plain_code, qr_url`).
@@ -113,22 +113,22 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
 ---
 
 ### Phase 6: Product Verification & Anti-Fraud Engine
-- **Goal:** Implement single-use atomic code verification, pessimistic locking, and fraud telemetry.
+- **Goal:** Implement single-use atomic code verification, pessimistic locking, progressive claim throttling (preventing DoS lockouts), and fraud telemetry.
 - **Deliverables:**
   - Code claim endpoint: `POST /api/v1/codes/claim`.
   - Pessimistic locking logic: `SELECT * FROM product_codes WHERE code_hash = :hash FOR UPDATE`.
-  - Outcome states: `SUCCESS`, `ALREADY_REDEEMED`, `INVALID_CODE`, `BATCH_EXPIRED`.
+  - Outcome states: `SUCCESS`, `ALREADY_REDEEMED`, `INVALID_CODE`, `BATCH_EXPIRED`, `THROTTLED`.
   - Telemetry logger: Inserts failed attempts and anomaly metrics into `fraud_logs`.
-  - Rate limiting middleware: Throttles failed code guesses per IP/User.
+  - Progressive rate limiting: Scoped strictly to `/codes/claim` (HTTP 429 after 5 failed attempts in 15m; general user account remains accessible).
 - **Verification:** Concurrency test launching 20 simultaneous threads claiming the identical code. Exactly 1 thread succeeds (HTTP 200); 19 threads receive HTTP 409 Conflict.
 
 ---
 
-### Phase 7: Customer Digital Wallet & Double-Entry Ledger
+### Phase 7: Customer Digital Wallet & Append-Only Transaction Ledger
 - **Goal:** Build the financial-grade wallet and immutable transaction ledger.
 - **Deliverables:**
   - Automatic wallet creation upon customer registration.
-  - Double-entry ledger engine: Code claim atomically credits points and appends to `wallet_transactions`.
+  - Append-only ledger engine: Code claim atomically credits points and appends to `wallet_transactions`.
   - Endpoints: `GET /api/v1/wallet` (Current balance, lifetime stats), `GET /api/v1/wallet/transactions` (Paginated ledger with credit/debit filters).
   - Balance reconciliation service: Verifies that $\sum \text{transactions} \equiv \text{wallet.balance}$.
 - **Verification:** Unit tests confirm that directly altering wallet balance without a transaction triggers audit alert, and multiple credits calculate running balance accurately.
@@ -155,7 +155,7 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
     2. Home / Dashboard (Balance card, quick actions, recent claims).
     3. QR Camera Scanner (Viewfinder overlay, torch toggle, haptics).
     4. Manual Code Entry Bottom Sheet.
-    5. Claim Outcome Dialogs (Success confetti, Already Redeemed, Invalid, Expired).
+    5. Claim Outcome Dialogs (Success confetti, Already Redeemed, Invalid, Expired, Cooldown).
     6. Wallet & Filterable Transaction Ledger.
     7. Rewards Catalogue & Redemption Order Modal.
     8. User Profile & Order Status Tracking.
@@ -169,7 +169,7 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
   - Architecture: Vite, React 18, TypeScript, Tailwind CSS, TanStack Query, React Hook Form, Lucide Icons, Recharts.
   - Screens:
     1. Secure Admin Login.
-    2. Executive Dashboard (KPI metric cards, scan velocity charts, liability gauge).
+    2. Executive Dashboard (KPI metric cards, scan velocity charts, configurable liability gauge).
     3. Product Catalog Management (DataGrid, Create/Edit modals).
     4. Production Batch Manager & QR Generator (Progress bar, CSV/ZIP export).
     5. Customer Directory (Search, ledger drawer, suspend switch).
@@ -194,7 +194,7 @@ The Customer Loyalty Rewards System is planned across 14 discrete, sequential ph
 - **Goal:** Subject the complete system to rigorous security penetration checks, concurrency stress tests, and boundary audits.
 - **Deliverables:**
   - Automated concurrency script testing 50 concurrent claims on single code.
-  - Brute force simulation verifying rate limiter blocks IP after 5 failed attempts.
+  - Progressive backoff and claim cooldown verification (verifying normal account login is unaffected).
   - Token tampering and privilege escalation tests.
   - Balance manipulation tests verifying negative balances are impossible.
 - **Verification:** 100% pass rate on all security and concurrency test scenarios documented in `TESTING_PLAN.md`.

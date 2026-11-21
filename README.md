@@ -1,21 +1,25 @@
-# Customer Loyalty Rewards System
+﻿# Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 0 - Planning](https://img.shields.io/badge/Phase-0%20Planning%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 0 - Planning](https://img.shields.io/badge/Phase-0%20Planning%20Audited-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
-[![Security: Zero--Knowledge Hash](https://img.shields.io/badge/Security-Zero--Knowledge%20Salted%20Hash-red)](file:///c:/Rewards%20System/SECURITY.md)
+[![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
+[![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
 
 ---
 
 ## 1. Executive Summary & Objective
 
-The **Customer Loyalty Rewards System** is an enterprise-grade, full-stack loyalty platform designed for a manufacturing factory producing physical goods packaged in sealed boxes. 
+The **Customer Loyalty Rewards System** is an enterprise-grade, full-stack loyalty platform designed for a manufacturing factory producing physical goods packaged in sealed boxes.
 
 To bridge the gap between factory manufacturing lines and end-consumers:
 - Every physical product box contains a concealed, unpredictable QR code and companion alphanumeric code printed on an inner scratch-off card.
 - Customers purchase products at retail, scan the QR code via a cross-platform **Flutter** mobile application (or manually enter the code), verify authenticity, and instantly accrue reward points in an ACID-compliant digital wallet.
 - Customers redeem accumulated points for physical factory merchandise, replacement parts, or digital vouchers.
 - Factory leadership monitors operations via a **React + Vite + TypeScript** administrative dashboard to manage products, schedule production batches, generate cryptographic QR manifests for commercial printing, fulfill redemptions, and detect real-time fraud.
+
+> [!IMPORTANT]
+> **Possession vs. Purchase Premise:** Entering or scanning a concealed product code validates **physical possession of and physical access to the unique code**, and does **NOT** independently verify merchant point-of-sale retail cash settlement. Physical tamper-evident packaging serves as the primary barrier against pre-purchase code harvesting.
 
 ---
 
@@ -29,7 +33,7 @@ To bridge the gap between factory manufacturing lines and end-consumers:
 | **Admin State & Data** | TanStack Query (React Query), Axios, Lucide Icons, Recharts | Server cache synchronization, REST networking, and interactive telemetry charts. |
 | **Core Backend API** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2 | High-throughput asynchronous ASGI micro-framework with automatic OpenAPI generation. |
 | **Persistence & ORM** | PostgreSQL 15+, SQLAlchemy 2.0 (Async), Alembic | ACID relational integrity, row-level pessimistic locking (`FOR UPDATE`), and schema versioning. |
-| **Security & Crypto** | Bcrypt (12 rounds), PyJWT (HS256), HMAC-SHA256, CSPRNG Secrets | Zero-knowledge salted code hashing, double-spend prevention, token bucket rate limiting. |
+| **Security & Crypto** | Bcrypt (12 rounds), PyJWT (HS256), Keyed HMAC-SHA256, CSPRNG Secrets | Zero-knowledge keyed code hashing, double-spend prevention, progressive rate limiting. |
 | **Testing Frameworks** | Pytest, Pytest-asyncio, HTTPX, Flutter Test, React Testing Library | Full-spectrum unit, integration, concurrency, and security testing. |
 
 ---
@@ -37,18 +41,18 @@ To bridge the gap between factory manufacturing lines and end-consumers:
 ## 3. Core System Features
 
 ### Customer Experience (Flutter Mobile App)
-- **Zero-Friction Authentication:** Secure email registration and login with biometric-ready encrypted token persistence.
+- **Zero-Friction Authentication:** Secure email registration and login with encrypted token persistence.
 - **Dual Verification Modes:** Real-time camera QR scanning via `mobile_scanner` with instantaneous fallback to manual 16-character alphanumeric code entry.
 - **Instant Product Verification:** Authenticity confirmation displaying product name, manufacturing batch, and earned points.
-- **Financial-Grade Digital Wallet:** Real-time verified balance with immutable credit/debit transaction ledger.
+- **Financial-Grade Digital Wallet:** Real-time verified balance with an immutable append-only credit/debit transaction ledger.
 - **Rewards Catalogue & Redemption:** Filterable rewards catalogue, affordability indicators, and single-tap shipping address submission.
 - **Order Tracking:** Real-time fulfillment pipeline monitoring (`PENDING` -> `APPROVED` -> `SHIPPED`).
 
 ### Factory Administration (React Web Dashboard)
-- **Executive Telemetry & KPIs:** Live metrics for total points issued, unredeemed points liability, batch claim percentages, and active users.
+- **Executive Telemetry & KPIs:** Live metrics for total points issued, unredeemed points liability (estimated via configurable parameter), batch claim percentages, and active users.
 - **Product Catalog Management:** Full lifecycle CRUD for manufactured SKUs and default point allocations.
 - **Production Batch Scheduling:** Schedule manufacturing batches with custom quantities, expiry dates, and point overrides.
-- **Cryptographic QR Code Generator:** High-entropy code generation engine producing print manifests with zero plaintext persistence.
+- **Cryptographic QR Code Generator:** High-entropy Crockford Base32 code generation engine producing print manifests with zero plaintext persistence.
 - **Print Manifest Export:** One-click download of ZIP bundles containing packaging CSV manifests and print-ready QR PNG graphics.
 - **Customer Registry & Ledger Audit:** Comprehensive user directory with customer ledger inspection and one-click account suspension.
 - **Redemption Order Fulfillment:** Multi-stage order approval and tracking number dispatch workflow with automated refund on rejection.
@@ -58,10 +62,11 @@ To bridge the gap between factory manufacturing lines and end-consumers:
 
 ## 4. Key Security & Architectural Highlights
 
-1. **Zero-Knowledge Salted Code Hashing:** Plain codes are never stored in the database. Only `HMAC-SHA256(key=SALT, msg=code)` is persisted. If the database is ever leaked, unscanned factory inventory cannot be compromised.
+1. **Zero-Knowledge Keyed HMAC-SHA256 Hashing:** Plain codes are never stored in the database. Only `HMAC-SHA256(CODE_HMAC_SECRET_KEY, normalized_code)` is persisted. The 256-bit secret key is stored in server environment variables outside the database. Even a full database dump cannot reveal valid unscanned codes.
 2. **Atomic Single-Use Concurrency:** Code claims use database-level pessimistic row locking (`SELECT ... FOR UPDATE`). In concurrent duplicate claim scenarios, exactly one request succeeds; all concurrent attempts receive HTTP 409 Conflict.
-3. **Double-Entry Financial Ledger:** Wallet balances are strictly auditable via an append-only transaction ledger (`wallet_transactions`). No balance modification can occur without an associated receipt.
-4. **Possession vs. Purchase Disambiguation:** As documented in [ASSUMPTIONS.md](file:///c:/Rewards%20System/ASSUMPTIONS.md), code entry proves physical possession and access to the concealed code, relying on physical tamper-evident packaging.
+3. **Append-Only Immutable Transaction Ledger:** Wallet balances are mathematically verified against the sum of immutable ledger entries ($\text{wallet.balance} \equiv \sum \text{amount}$). No balance modification can occur without an associated ledger receipt.
+4. **DoS-Immune Progressive Rate Limiting:** 5 failed code claims in 15 minutes triggers a 15-minute cooldown **specifically on code claims (HTTP 429)**. The customer's account remains accessible for normal login, profile management, and wallet balance viewing, completely neutralizing third-party Denial of Service lockouts.
+5. **Configurable Reward Valuation:** Points are an abstract loyalty currency without a hardcoded fiat peg. Points liability on the executive dashboard is calculated via a configurable administrative valuation parameter (`POINT_ESTIMATED_VALUE_USD`).
 
 ---
 
@@ -79,7 +84,7 @@ To bridge the gap between factory manufacturing lines and end-consumers:
 | [IMPLEMENTATION_PLAN.md](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md) | Phase-by-phase development roadmap spanning Phase 0 through Phase 13. |
 | [TESTING_PLAN.md](file:///c:/Rewards%20System/TESTING_PLAN.md) | Functional, security, concurrency race condition, and fraud-prevention test scenarios. |
 | [ASSUMPTIONS.md](file:///c:/Rewards%20System/ASSUMPTIONS.md) | Business assumptions, possession vs. purchase rationale, packaging and boundary rules. |
-| [SECURITY.md](file:///c:/Rewards%20System/SECURITY.md) | Cryptographic code design, salted hashing pipeline, concurrency locks, and threat modeling. |
+| [SECURITY.md](file:///c:/Rewards%20System/SECURITY.md) | Cryptographic code design, keyed HMAC hashing pipeline, concurrency locks, and threat modeling. |
 | [AI_LOG.md](file:///c:/Rewards%20System/AI_LOG.md) | Structured audit log of AI decisions, architectural corrections, and real-world edge cases. |
 | [.env.example](file:///c:/Rewards%20System/.env.example) | Configuration template with safe placeholders across backend, admin web, and mobile app. |
 | [.gitignore](file:///c:/Rewards%20System/.gitignore) | Git exclusion patterns covering Python, Node, Flutter, IDEs, and environment files. |
@@ -170,7 +175,7 @@ For academic evaluation or stakeholder demonstration, execute this sequential li
    - Register a new customer account (`customer@example.com`).
    - Observe initial wallet balance is `0 pts`.
    - Tap **Scan Product**. Point camera at one of the pre-rendered QR codes from the batch manifest (or tap **Enter Code Manually** and paste the code from `manifest.csv`).
-   - Observe immediate tactile haptic feedback and celebratory confetti modal: *"Authentic Product Verified! +50 Points Added!"*.
+   - Observe immediate tactile haptic feedback and celebratory modal: *"Authentic Code Verified! +50 Points Added!"*.
    - Navigate to **Wallet** and verify current balance updated to `50 pts`.
 
 3. **Step 3: Security & Duplicate Claim Prevention Demonstration (1 min)**
@@ -217,5 +222,5 @@ For academic evaluation or stakeholder demonstration, execute this sequential li
 ## 9. Current Phase Status
 
 > [!NOTE]
-> **Phase 0 (Planning and Documentation): COMPLETE.**  
+> **Phase 0 (Planning and Documentation): AUDITED & APPROVED.**
 > Application source code implementation commences in **Phase 1** following stakeholder review and formal sign-off.

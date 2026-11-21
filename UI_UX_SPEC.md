@@ -1,9 +1,9 @@
-# UI / UX Specification & Visual Design (UI_UX_SPEC.md)
+﻿# UI / UX Specification & Visual Design (UI_UX_SPEC.md)
 ## Customer Loyalty Rewards System
 
-**Document Version:** 1.0.0  
-**Status:** Approved for Project Planning (Phase 0)  
-**Authors:** Senior Product Designer, Lead Frontend Engineer  
+**Document Version:** 1.1.0
+**Status:** Audited & Approved (Phase 0 Security & Consistency Audit)
+**Authors:** Senior Product Designer, Lead Frontend Engineer
 
 ---
 
@@ -24,7 +24,7 @@ Loyalty & Reward Accents:
 
 Semantic State Colors:
 - Success Emerald (Verified / Credited): #10B981
-- Warning Amber (Pending / Low Stock): #F59E0B
+- Warning Amber (Pending / Low Stock / Cooldown): #F59E0B
 - Danger Rose (Invalid / Already Redeemed / Fraud): #EF4444
 - Info Sky (Batch Info / Tracking): #0284C7
 ```
@@ -53,7 +53,7 @@ Semantic State Colors:
 ### 2.2 Screen Wireframes & Detailed Behaviors
 
 #### Screen M-01: Splash & Onboarding
-- **Layout:** Factory branding logo, animated tagline ("Authentic Products. Guaranteed Rewards."), "Get Started" and "Log In" primary buttons.
+- **Layout:** Factory branding logo, animated tagline ("Authentic Packaging. Guaranteed Rewards."), "Get Started" and "Log In" primary buttons.
 - **Behavior:** Checks local `FlutterSecureStorage`. If valid refresh token present, auto-authenticates and navigates to `Home` within 800ms.
 
 #### Screen M-02: Home / Dashboard
@@ -73,7 +73,7 @@ Semantic State Colors:
   - Top Right: Flashlight toggle icon button (turns camera torch on/off).
   - Bottom Center: Clear text prompt: *"Align the QR code inside the box within the frame"*.
   - Bottom Bar: Accessible secondary pill button: *"Enter Code Manually"*.
-- **Scan Detection:** Triggers tactile haptic feedback immediately on decode. Freezes camera frame and opens Screen M-05 (Scan Result Modal).
+- **Scan Detection:** Triggers tactile haptic feedback immediately on decode. Freezes camera frame and opens Screen M-05 (Claim Result Modal).
 
 #### Screen M-04: Manual Code Entry Bottom Sheet
 - **Presentation:** Modal bottom sheet sliding up from base of screen.
@@ -84,7 +84,7 @@ Semantic State Colors:
 #### Screen M-05: Claim Result Modal (Dynamic Outcome States)
 1. **Success State:**
    - Visual: Celebratory confetti particle explosion, animated green checkmark badge.
-   - Title: *"Authentic Product Verified!"*
+   - Title: *"Authentic Code Verified!"*
    - Details: Product Name (e.g., "Heavy-Duty Impact Wrench"), Batch Number (`BATCH-2026-X1`), Points Awarded badge (`+50 Loyalty Points`).
    - Action: "Done" or "View in Wallet".
 2. **Already Claimed State:**
@@ -101,6 +101,11 @@ Semantic State Colors:
    - Visual: Grey hourglass icon.
    - Title: *"Batch Expired"*.
    - Details: *"The redemption window for this manufacturing batch expired on [Date]."*
+5. **Throttled / Cooldown State (Anti-DoS Protected):**
+   - Visual: Amber hourglass with circular countdown timer.
+   - Title: *"Scan Cooldown Active"*.
+   - Details: *"Too many failed code attempts. To protect your account, code entry is paused for [MM:SS]. Your existing wallet balance and profile remain fully accessible."*
+   - Action: "Return to Home".
 
 #### Screen M-06: Wallet & Transaction Ledger
 - **Header:** Verified current balance card with pull-to-refresh.
@@ -143,7 +148,7 @@ Semantic State Colors:
   - Total Customers (e.g., `12,450` • `+8% this month`)
   - Total Production Batches (e.g., `48 Active`)
   - Codes Generated vs Claimed (e.g., `250,000 / 184,200` • `73.6% Claim Rate`)
-  - Total Outstanding Point Liability (e.g., `1,420,500 pts ≈ $142,050 USD`)
+  - Total Outstanding Point Liability (Estimated via configurable parameter `POINT_ESTIMATED_VALUE_USD`)
   - Fraud Alerts (e.g., `3 Flagged Accounts` in red badge)
 - **Charts:**
   - Area Chart: 30-Day Daily Code Scans & Point Accruals.
@@ -155,7 +160,7 @@ Semantic State Colors:
 - **Action Bar:** "Add New Product" modal with SKU validation, point value input, and active toggle.
 
 #### Screen W-03: Production Batch Management & QR Generator
-- **Table View:** Batch Number, Product, Target Quantity, Generated Count, Claimed Count, Expiry Date, Status Badge (`PENDING`, `GENERATING`, `ACTIVE`, `EXPIRED`).
+- **Table View:** Batch Number, Product, Target Quantity, Generated Count, Claimed Count, Expiry Date, Status Badge (`PENDING_GENERATION`, `ACTIVE`, `EXPIRED`, `VOID`).
 - **Create Batch Modal:**
   - Select Product from dropdown.
   - Input Batch Number (auto-suggests `BATCH-YYYY-NNN`).
@@ -172,7 +177,7 @@ Semantic State Colors:
 #### Screen W-04: Customer Directory & Wallet Audit
 - **Table View:** Customer Name, Email, Registration Date, Current Balance, Total Claimed, Status (`ACTIVE` / `SUSPENDED`).
 - **Customer Drawer (Side Panel):** Clicking a customer opens full audit view:
-  - Double-entry ledger history.
+  - Immutable append-only transaction ledger history.
   - List of scanned serial numbers and IP addresses.
   - Action button: "Suspend Customer Account" (immediately invalidates active sessions).
 
@@ -186,7 +191,7 @@ Semantic State Colors:
 
 #### Screen W-06: Fraud & Security Incident Center
 - **Real-Time Telemetry Feed:** Table of recent failed scan events:
-  - Timestamp, Client IP, User Account, Attempted Code Hash, Reason (`CODE_NOT_FOUND`, `ALREADY_CLAIMED`, `RATE_LIMITED`), Risk Level Badge (`LOW`, `MEDIUM`, `CRITICAL`).
+  - Timestamp, Client IP, User Account, Attempted Code Hash, Reason (`NOT_FOUND`, `ALREADY_CLAIMED`, `RATE_LIMIT`), Severity Badge (`LOW`, `MEDIUM`, `CRITICAL`).
 - **Security Actions:**
   - One-click IP Block / Ban.
   - Lock account under investigation.
