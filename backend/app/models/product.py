@@ -28,6 +28,7 @@ class Product(Base):
     category: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
     default_points: Mapped[int] = mapped_column(Integer, nullable=False)
     packaging_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
