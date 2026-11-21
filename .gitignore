@@ -1,0 +1,97 @@
+# ==============================================================================
+# Git Ignore Rules for Customer Loyalty Rewards System
+# ==============================================================================
+
+# Environment & Sensitive Files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.cert
+*.pfx
+*.p12
+
+# Python & Backend
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Node & Admin Frontend
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+frontend_admin/dist/
+frontend_admin/.vite/
+frontend_admin/dist-ssr/
+*.tsbuildinfo
+
+# Flutter & Mobile Customer App
+frontend_mobile/.dart_tool/
+frontend_mobile/.flutter-plugins
+frontend_mobile/.flutter-plugins-dependencies
+frontend_mobile/.packages
+frontend_mobile/build/
+frontend_mobile/ios/Flutter/Generated.xcconfig
+frontend_mobile/ios/Flutter/app.framework
+frontend_mobile/android/.gradle/
+frontend_mobile/android/local.properties
+frontend_mobile/android/app/debug/
+frontend_mobile/android/app/profile/
+frontend_mobile/android/app/release/
+
+# Database & Storage
+*.sqlite3
+*.db
+*.sql
+*.dump
+backend/data/
+
+# OS Specific
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+[Dd]esktop.ini
+
+# IDE & Editor Specific
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.idea/
+*.sublime-workspace
+*.sublime-project
+*.iml

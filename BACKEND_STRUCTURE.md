@@ -1,0 +1,189 @@
+# Backend Architecture & Directory Structure (BACKEND_STRUCTURE.md)
+## Customer Loyalty Rewards System
+
+**Document Version:** 1.0.0  
+**Status:** Approved for Project Planning (Phase 0)  
+**Authors:** Senior Software Architect, Senior Backend Engineer  
+
+---
+
+## 1. Architectural Pattern & Philosophy
+
+The backend is built with **FastAPI** following a **Clean / Modular Domain-Driven Architecture**. It emphasizes:
+1. **Asynchronous I/O:** Native `async`/`await` powered by `asyncpg` and SQLAlchemy 2.0 for maximum request throughput.
+2. **Explicit Dependency Injection:** Decoupled database sessions, authentication contexts, and service layers injected via FastAPI's `Depends()`.
+3. **Strict Schema Separation:** Distinct Pydantic v2 schemas for Request DTOs, Response DTOs, and Database ORM entities.
+4. **Pessimistic Concurrency for Financial Integrity:** Database transactions explicitly use row-level locking (`with_for_update()`) to prevent race conditions during code claims and wallet debits.
+5. **Robust Error Envelope:** Standardized JSON error response structure across all API endpoints.
+
+---
+
+## 2. Directory Layout
+
+```
+backend/
+├── alembic/                          # Alembic database migrations
+│   ├── env.py                        # Migration environment configuration
+│   ├── script.py.mako                # Migration template
+│   └── versions/                     # Migration script history
+│       ├── 001_initial_schema.py
+│       └── 002_add_indexes.py
+├── alembic.ini                       # Alembic CLI config
+├── app/
+│   ├── __init__.py
+│   ├── main.py                       # FastAPI application factory & lifespan
+│   ├── api/                          # API routing layer
+│   │   ├── __init__.py
+│   │   ├── deps.py                   # Dependency injection (get_db, get_current_user, require_admin)
+│   │   └── v1/
+│   │       ├── __init__.py
+│   │       ├── router.py             # Master v1 router aggregating sub-routers
+│   │       └── endpoints/
+│   │           ├── __init__.py
+│   │           ├── auth.py           # Register, login, refresh, profile
+│   │           ├── products.py       # Product catalog CRUD (Admin)
+│   │           ├── batches.py        # Batch creation, code generation, export (Admin)
+│   │           ├── codes.py          # Code claim, verification, manual entry (Customer)
+│   │           ├── wallet.py         # Wallet balance, transaction ledger (Customer)
+│   │           ├── rewards.py        # Catalogue browse & admin reward CRUD
+│   │           ├── redemptions.py    # Redemption creation (Customer) & fulfillment (Admin)
+│   │           └── admin.py          # Dashboard analytics, fraud logs, audit trails
+│   ├── core/                         # Cross-cutting foundational modules
+│   │   ├── __init__.py
+│   │   ├── config.py                 # Pydantic Settings (Environment variables)
+│   │   ├── security.py               # Bcrypt password hashing, JWT creation/verification
+│   │   ├── hashing.py                # HMAC-SHA256 salted code hashing
+│   │   ├── generator.py              # CSPRNG alphanumeric code & serial generation
+│   │   ├── qr_service.py             # QR image rendering (PNG/SVG) and ZIP streaming
+│   │   ├── rate_limit.py             # Memory/Redis rate limiting middleware
+│   │   └── exceptions.py             # Custom domain exception classes & handlers
+│   ├── db/                           # Database connection & base models
+│   │   ├── __init__.py
+│   │   ├── session.py                # Async session maker & engine configuration
+│   │   ├── base.py                   # SQLAlchemy Base class importing all models
+│   │   └── init_db.py                # Database seeder (Default admin, initial sample catalog)
+│   ├── models/                       # SQLAlchemy 2.0 ORM domain entities
+│   │   ├── __init__.py
+│   │   ├── user.py                   # User & UserRole models
+│   │   ├── product.py                # Product model
+│   │   ├── batch.py                  # Batch model
+│   │   ├── product_code.py           # ProductCode model
+│   │   ├── wallet.py                 # Wallet & WalletTransaction models
+│   │   ├── reward.py                 # Reward model
+│   │   ├── redemption.py             # Redemption order model
+│   │   ├── fraud_log.py              # FraudLog model
+│   │   └── audit_log.py              # AuditLog model
+│   ├── schemas/                      # Pydantic v2 validation & response DTOs
+│   │   ├── __init__.py
+│   │   ├── user.py                   # UserCreate, UserLogin, UserResponse, Token
+│   │   ├── product.py                # ProductCreate, ProductUpdate, ProductResponse
+│   │   ├── batch.py                  # BatchCreate, BatchResponse, BatchSummary
+│   │   ├── code.py                   # CodeClaimRequest, CodeVerificationResponse
+│   │   ├── wallet.py                 # WalletResponse, TransactionResponse
+│   │   ├── reward.py                 # RewardCreate, RewardResponse
+│   │   ├── redemption.py             # RedemptionCreate, RedemptionUpdate, RedemptionResponse
+│   │   ├── fraud.py                  # FraudLogResponse, AnomalyReport
+│   │   └── common.py                 # PaginatedResponse[T], ErrorResponse
+│   └── services/                     # Pure business logic orchestrators
+│       ├── __init__.py
+│       ├── auth_service.py           # User authentication & token management
+│       ├── batch_service.py          # Batch scheduling & parallel code generation
+│       ├── claim_service.py          # Atomic verification, claim & ledger crediting
+│       ├── wallet_service.py         # Ledger querying & balance audit reconciliation
+│       ├── redemption_service.py     # Stock deduction & order fulfillment state machine
+│       └── fraud_service.py          # Suspicious activity scoring & rate limit enforcement
+├── tests/
+│   ├── conftest.py                   # Pytest fixtures (Test DB, HTTPX async client, auth headers)
+│   ├── unit/                         # Unit tests
+│   │   ├── test_security.py          # Test password hashing, JWT expiry, code generator
+│   │   └── test_hashing.py           # Test HMAC-SHA256 normalization and collision resistance
+│   └── integration/                  # Integration tests
+│       ├── test_auth_api.py          # Customer & Admin login tests
+│       ├── test_batch_generation.py  # Batch code generation & export
+│       ├── test_code_claim.py        # Valid, invalid, and expired code claims
+│       ├── test_concurrency.py       # Multi-threaded race condition double-spend test
+│       ├── test_wallet_ledger.py     # Credit/Debit transactions and balance invariant
+│       └── test_redemptions.py       # Reward redemption & stock lock tests
+├── requirements.txt                  # Production dependencies
+├── requirements-dev.txt              # Linting, typing, and testing dependencies
+└── Dockerfile                        # Multi-stage production container build
+```
+
+---
+
+## 3. Dependency Injection Architecture
+
+FastAPI dependencies decouple HTTP plumbing from domain logic:
+
+```python
+# app/api/deps.py (Conceptual Architecture)
+
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """Provides an isolated async database session per request."""
+    async with async_session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+async def get_current_user(
+    db: AsyncSession = Depends(get_db),
+    token: str = Depends(oauth2_scheme)
+) -> User:
+    """Decodes JWT, validates expiry, and retrieves authenticated user."""
+    ...
+
+def require_role(required_role: UserRole):
+    """Enforces role-based access control (e.g. UserRole.ADMIN)."""
+    async def role_checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role != required_role:
+            raise HTTPException(status_code=403, detail="Insufficient administrative privileges")
+        return current_user
+    return role_checker
+```
+
+---
+
+## 4. Standardized API Response & Error Envelope
+
+All endpoints follow a deterministic envelope for errors to ensure consistent handling across Flutter and React clients:
+
+### 4.1 Success Response Example (HTTP 200 OK)
+```json
+{
+  "success": true,
+  "data": {
+    "product_name": "Premium Industrial Drill Bit Set",
+    "points_awarded": 50,
+    "current_balance": 350,
+    "transaction_id": "8f3e2a10-4b92-4c6e-8d3a-1a2b3c4d5e6f"
+  },
+  "message": "Product code successfully verified and points credited."
+}
+```
+
+### 4.2 Error Response Example (HTTP 409 Conflict)
+```json
+{
+  "success": false,
+  "error": {
+    "code": "CODE_ALREADY_REDEEMED",
+    "message": "This product code has already been claimed on 2026-10-15 14:22 UTC.",
+    "details": {
+      "serial_number": "SN-2026-00481",
+      "redeemed_at": "2026-10-15T14:22:00Z"
+    }
+  }
+}
+```
+
+---
+
+## 5. Background Task Processing Strategy
+
+To support generating up to 50,000 codes without stalling API worker threads:
+1. Small batches ($\le 1,000$ codes): Generated synchronously within the request using bulk insertion (`session.execute(insert(ProductCode).values(...))`).
+2. Large batches ($> 1,000$ codes): Offloaded to FastAPI `BackgroundTasks` (or Celery/ARQ for distributed scale). The batch status transitions to `GENERATING`, and the admin polls or receives status updates until `ACTIVE`.

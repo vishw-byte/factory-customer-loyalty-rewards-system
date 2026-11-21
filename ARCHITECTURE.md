@@ -1,0 +1,293 @@
+# System Architecture & Database Design (ARCHITECTURE.md)
+## Customer Loyalty Rewards System
+
+**Document Version:** 1.0.0  
+**Status:** Approved for Project Planning (Phase 0)  
+**Authors:** Senior Software Architect, Security Engineer  
+
+---
+
+## 1. High-Level System Architecture
+
+The following diagram illustrates the complete end-to-end architecture across client, backend, data, and manufacturing export tiers:
+
+```mermaid
+flowchart TD
+    subgraph Clients["Client Tier"]
+        FlutterApp["Customer Mobile App<br/>(Flutter / Riverpod / MobileScanner)"]
+        AdminWeb["Admin Web Dashboard<br/>(React / Vite / TypeScript / Tailwind)"]
+    end
+
+    subgraph Gateway["API & Security Layer"]
+        CORS["CORS & Security Headers"]
+        RateLimit["Rate Limiter Middleware<br/>(IP & User Token Bucket)"]
+        AuthMiddleware["JWT Authentication & RBAC Guard"]
+    end
+
+    subgraph BackendCore["FastAPI Backend Application"]
+        AuthRouter["Auth Router<br/>(/api/v1/auth)"]
+        ProductRouter["Product & Batch Router<br/>(/api/v1/products, /batches)"]
+        CodeRouter["Code Claim & Verification<br/>(/api/v1/codes)"]
+        WalletRouter["Wallet & Ledger Router<br/>(/api/v1/wallet)"]
+        RewardRouter["Rewards & Redemptions<br/>(/api/v1/rewards, /redemptions)"]
+        AdminRouter["Admin Analytics & Fraud<br/>(/api/v1/admin)"]
+
+        subgraph CoreServices["Domain Services"]
+            TokenGen["Cryptographic Token Generator<br/>(CSPRNG / Base32)"]
+            Hasher["Code Hasher<br/>(HMAC-SHA256)"]
+            LedgerService["Double-Entry Ledger Engine"]
+            FraudEngine["Anti-Fraud & Anomaly Detector"]
+            QRRenderer["Server-Side QR Generator<br/>(qrcode-pil)"]
+        end
+    end
+
+    subgraph DataStorage["Data Storage Tier (PostgreSQL 15+)"]
+        PGUsers[("users")]
+        PGProducts[("products")]
+        PGBatches[("batches")]
+        PGCodes[("product_codes<br/>(Indexed code_hash)")]
+        PGWallets[("wallets")]
+        PGLedger[("wallet_transactions<br/>(Immutable)")]
+        PGRewards[("rewards")]
+        PGRedemptions[("redemptions")]
+        PGFraudLogs[("fraud_logs")]
+        PGAuditLogs[("audit_logs")]
+    end
+
+    subgraph PackagingLine["Manufacturing & Print Fulfillment"]
+        Printer["Industrial Packaging Printer<br/>(Print-Shop / Packaging Boxes)"]
+    end
+
+    FlutterApp -->|"HTTPS / REST (JWT Auth)"| CORS
+    AdminWeb -->|"HTTPS / REST (Admin JWT)"| CORS
+    CORS --> RateLimit
+    RateLimit --> AuthMiddleware
+
+    AuthMiddleware --> AuthRouter
+    AuthMiddleware --> ProductRouter
+    AuthMiddleware --> CodeRouter
+    AuthMiddleware --> WalletRouter
+    AuthMiddleware --> RewardRouter
+    AuthMiddleware --> AdminRouter
+
+    ProductRouter --> TokenGen
+    ProductRouter --> Hasher
+    ProductRouter --> QRRenderer
+    QRRenderer -->|"Export Batch ZIP / CSV"| AdminWeb
+    AdminWeb -->|"Physical Manifests"| Printer
+
+    CodeRouter --> Hasher
+    CodeRouter --> LedgerService
+    CodeRouter --> FraudEngine
+    RewardRouter --> LedgerService
+
+    AuthRouter --> PGUsers
+    ProductRouter --> PGProducts
+    ProductRouter --> PGBatches
+    TokenGen --> PGCodes
+    CodeRouter --> PGCodes
+    LedgerService --> PGWallets
+    LedgerService --> PGLedger
+    RewardRouter --> PGRewards
+    RewardRouter --> PGRedemptions
+    FraudEngine --> PGFraudLogs
+    AdminRouter --> PGAuditLogs
+```
+
+---
+
+## 2. Entity-Relationship Diagram (Database Design)
+
+```mermaid
+erDiagram
+    USERS ||--o{ WALLETS : owns
+    USERS ||--o{ REDEMPTIONS : requests
+    USERS ||--o{ PRODUCT_CODES : redeems
+    USERS ||--o{ FRAUD_LOGS : flags
+    USERS ||--o{ AUDIT_LOGS : performs
+
+    PRODUCTS ||--o{ BATCHES : contains
+    BATCHES ||--o{ PRODUCT_CODES : generates
+
+    WALLETS ||--o{ WALLET_TRANSACTIONS : records
+    REWARDS ||--o{ REDEMPTIONS : fulfills
+
+    USERS {
+        uuid id PK
+        string email UK
+        string password_hash
+        string full_name
+        string phone
+        string role "CUSTOMER | ADMIN | STAFF"
+        string status "ACTIVE | SUSPENDED | LOCKED"
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    PRODUCTS {
+        uuid id PK
+        string sku UK
+        string name
+        string description
+        string category
+        integer default_points
+        string packaging_type
+        boolean is_active
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    BATCHES {
+        uuid id PK
+        uuid product_id FK
+        string batch_number UK
+        integer quantity
+        integer generated_count
+        integer claimed_count
+        integer points_override
+        string status "DRAFT | GENERATING | ACTIVE | EXPIRED | VOID"
+        date manufacturing_date
+        date expiry_date
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    PRODUCT_CODES {
+        uuid id PK
+        uuid batch_id FK
+        string serial_number UK
+        string code_hash UK "HMAC-SHA256 Digest"
+        string status "ACTIVE | REDEEMED | VOID | EXPIRED"
+        uuid redeemed_by_id FK "Nullable"
+        timestamp redeemed_at "Nullable"
+        timestamp created_at
+    }
+
+    WALLETS {
+        uuid id PK
+        uuid customer_id FK,UK
+        integer balance "Default 0, Check >= 0"
+        integer lifetime_earned "Default 0"
+        integer lifetime_redeemed "Default 0"
+        timestamp updated_at
+    }
+
+    WALLET_TRANSACTIONS {
+        uuid id PK
+        uuid wallet_id FK
+        integer amount "Positive (Credit) or Negative (Debit)"
+        string transaction_type "CREDIT | DEBIT | ADJUSTMENT | REFUND"
+        string reference_type "PRODUCT_CODE | REDEMPTION | ADMIN_ADJUSTMENT"
+        uuid reference_id "Nullable FK / UUID"
+        integer balance_after
+        string notes
+        timestamp created_at
+    }
+
+    REWARDS {
+        uuid id PK
+        string title
+        string description
+        string category
+        integer point_cost
+        integer stock_quantity
+        string reward_type "PHYSICAL_GOOD | DIGITAL_VOUCHER"
+        string image_url
+        boolean is_active
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    REDEMPTIONS {
+        uuid id PK
+        uuid customer_id FK
+        uuid reward_id FK
+        integer points_spent
+        string status "PENDING | APPROVED | SHIPPED | DELIVERED | REJECTED"
+        string shipping_address "JSON or formatted text"
+        string tracking_number "Nullable"
+        string rejection_reason "Nullable"
+        timestamp created_at
+        timestamp updated_at
+    }
+
+    FRAUD_LOGS {
+        uuid id PK
+        uuid customer_id FK "Nullable"
+        string attempted_code_hash
+        string ip_address
+        string user_agent
+        string failure_reason "NOT_FOUND | ALREADY_CLAIMED | EXPIRED | RATE_LIMIT"
+        string severity "LOW | MEDIUM | HIGH | CRITICAL"
+        timestamp created_at
+    }
+
+    AUDIT_LOGS {
+        uuid id PK
+        uuid admin_id FK
+        string action
+        string target_entity
+        uuid target_id
+        string change_diff "JSON"
+        string ip_address
+        timestamp created_at
+    }
+```
+
+---
+
+## 3. Database Table Definitions & Schema Constraints
+
+### 3.1 Integrity Constraints & Defense Rules
+1. **Uniqueness:**
+   - `users.email`: Unique case-insensitive index (`LOWER(email)`).
+   - `products.sku`: Strict unique index.
+   - `batches.batch_number`: Strict unique index (e.g., `BATCH-2026-001`).
+   - `product_codes.serial_number`: Strict unique index (e.g., `SN-2026-000001`).
+   - `product_codes.code_hash`: Strict unique index (enforces that two identical codes cannot exist).
+2. **Pessimistic Concurrency & Non-Negative Balances:**
+   - `wallets.balance >= 0`: Check constraint at the database schema level ensures no race condition can ever make a wallet balance negative.
+   - `rewards.stock_quantity >= 0`: Check constraint ensures stock cannot be oversold.
+3. **Double-Entry Ledger Auditability:**
+   - The `wallet_transactions` table is append-only. No `UPDATE` or `DELETE` operations are permitted on this table by the application ORM.
+   - Mathematical invariant:
+     $$\text{wallets.balance} = \sum_{\text{txn} \in \text{transactions}} \text{txn.amount}$$
+   - Scheduled / on-demand audit scripts recalculate sum of transactions and verify parity with `wallets.balance`.
+
+---
+
+## 4. API Gateway & Network Architecture
+
+```
+[Customer Mobile / Admin Web]
+              |
+              v (Port 443 / HTTPS)
+[Reverse Proxy: Nginx / Caddy / Cloudflare]
+    - TLS Termination
+    - SSL Strict Transport Security (HSTS)
+    - Static File Compression (Gzip / Brotli)
+              |
+              v (Internal Network / Docker Network)
+[FastAPI Uvicorn Workers: Port 8000]
+    - Request Logging
+    - Token Bucket Rate Limiting
+    - Pydantic Schema Parsing
+    - Async Route Handlers
+              |
+              v (Connection Pool: asyncpg / SQLAlchemy)
+[PostgreSQL 15+ Database: Port 5432]
+    - ACID Transactions
+    - B-Tree Indexes
+    - Row-level Lock Handlers
+```
+
+---
+
+## 5. Security Enclaves & Data Flow Boundaries
+
+| Enclave | Components | Data Sensitivity | Allowed Inbound Connections |
+| :--- | :--- | :--- | :--- |
+| **Public Internet** | Mobile Users, Web Browsers | Public | N/A |
+| **DMZ / Ingress** | Nginx / Caddy Reverse Proxy | TLS Handshake, Public HTTPS | Public HTTPS (443) |
+| **Application Enclave** | FastAPI Backend Service | JWT Secret, HMAC Secret, Business Logic | Proxy Only (Internal 8000) |
+| **Data Enclave** | PostgreSQL Database | Salted Hashes, User Data, Financial Ledger | Backend Service Only (Internal 5432) |
