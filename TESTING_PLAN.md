@@ -44,10 +44,54 @@ The testing architecture guarantees software correctness, high-entropy cryptogra
 
 | Test ID | Module | Precondition | Test Input / Action | Expected Outcome |
 | :--- | :--- | :--- | :--- | :--- |
-| **TC-FUNC-01** | Auth | Unregistered user | `POST /auth/register` with valid email & strong password | User record created, wallet initialized with 0 balance, returns 201 Created and JWT tokens. |
-| **TC-FUNC-02** | Auth | Registered user | `POST /auth/register` with already registered email | Returns HTTP 400 Bad Request ("Email already registered"). |
+| **TC-FUNC-01** | Auth | Unregistered user | `POST /auth/register` with valid email & strong password | User record created, wallet initialized with 0 balance, returns 201 Created and user profile (must log in for tokens). |
+| **TC-FUNC-02** | Auth | Registered user | `POST /auth/register` with already registered email | Returns HTTP 409 Conflict ("An account with this email already exists"). |
 | **TC-FUNC-03** | Auth | Valid credentials | `POST /auth/login` with correct email & password | Returns HTTP 200 OK with access and refresh tokens. |
 | **TC-FUNC-04** | Auth | Invalid credentials | `POST /auth/login` with incorrect password | Returns HTTP 401 Unauthorized; passwords checked in constant time. |
+
+---
+
+### 3.1.1 Phase 3 Automated Authentication & Security Test Suite
+
+The Phase 3 automated test suite (`backend/tests/auth/`) comprises 44 tests across security unit and integration layers:
+
+| Test ID | Test File / Function | Scope | Assertion / Verification |
+| :--- | :--- | :--- | :--- |
+| **TC-AUTH-01** | `test_security.py::test_hash_password_produces_bcrypt_hash` | Unit | Produces `$2b$12$...` format hash with 12 rounds. |
+| **TC-AUTH-02** | `test_security.py::test_verify_password_correct` | Unit | Verifies correct plain password against hash returns `True`. |
+| **TC-AUTH-03** | `test_security.py::test_verify_password_wrong` | Unit | Verifies wrong password returns `False`. |
+| **TC-AUTH-04** | `test_security.py::test_verify_password_malformed_hash` | Unit | Malformed or non-bcrypt hash returns `False` safely without crashing. |
+| **TC-AUTH-05** | `test_security.py::test_enforce_password_strength_valid` | Unit | Compliant password passes validation without error. |
+| **TC-AUTH-06** | `test_security.py::test_enforce_password_strength_weak` | Unit | Parametrized check rejects passwords missing uppercase, lowercase, digits, special characters, or $<8$ length. |
+| **TC-AUTH-07** | `test_security.py::test_create_and_decode_access_token` | Unit | Encodes and decodes JWT, asserts `sub`, `role`, and `type="access"` claims. |
+| **TC-AUTH-08** | `test_security.py::test_decode_access_token_wrong_type` | Unit | Rejects token if `type` claim is not `"access"`. |
+| **TC-AUTH-09** | `test_security.py::test_decode_access_token_invalid_signature` | Unit | Rejects token signed with non-matching secret key. |
+| **TC-AUTH-10** | `test_security.py::test_decode_access_token_expired` | Unit | Rejects token past expiration (`ExpiredSignatureError`). |
+| **TC-AUTH-11** | `test_security.py::test_algorithm_allowlist_rejects_none` | Unit | Algorithm allowlist strictly rejects `alg: none` exploits. |
+| **TC-AUTH-12** | `test_security.py::test_create_refresh_token_value_is_64_hex_chars` | Unit | Refresh token is 32-byte CSPRNG hex string (64 characters). |
+| **TC-AUTH-13** | `test_security.py::test_hash_token_is_deterministic` | Unit | `hash_token(raw)` produces consistent SHA-256 digest. |
+| **TC-AUTH-14** | `test_auth_api.py::test_register_success` | API | Customer registration returns 201 Created with user DTO and zero-balance wallet created atomically. |
+| **TC-AUTH-15** | `test_auth_api.py::test_register_duplicate_email` | API | Duplicate registration returns HTTP 409 Conflict. |
+| **TC-AUTH-16** | `test_auth_api.py::test_register_invalid_email` | API | Malformed email returns HTTP 422 Unprocessable Entity. |
+| **TC-AUTH-17** | `test_auth_api.py::test_register_weak_password` | API | Password failing complexity policy returns HTTP 422. |
+| **TC-AUTH-18** | `test_auth_api.py::test_register_cannot_choose_admin_role` | API | Malicious `role="ADMIN"` payload is discarded; account is strictly `CUSTOMER`. |
+| **TC-AUTH-19** | `test_auth_api.py::test_login_success` | API | Valid credentials return access token + 64-char refresh token. |
+| **TC-AUTH-20** | `test_auth_api.py::test_login_wrong_password` | API | Incorrect password returns HTTP 401 Unauthorized. |
+| **TC-AUTH-21** | `test_auth_api.py::test_login_unknown_email` | API | Non-existent email returns HTTP 401 with timing-safe evaluation. |
+| **TC-AUTH-22** | `test_auth_api.py::test_me_with_valid_token` | API | Returns authenticated user profile matching subject claim. |
+| **TC-AUTH-23** | `test_auth_api.py::test_me_with_no_token` | API | Missing Authorization header returns HTTP 401. |
+| **TC-AUTH-24** | `test_auth_api.py::test_me_with_invalid_token` | API | Garbage token string returns HTTP 401. |
+| **TC-AUTH-25** | `test_auth_api.py::test_me_with_expired_token` | API | Expired access token returns HTTP 401. |
+| **TC-AUTH-26** | `test_auth_api.py::test_refresh_token_rotation` | API | Valid refresh token returns new token pair and invalidates old token. |
+| **TC-AUTH-27** | `test_auth_api.py::test_refresh_token_reuse_rejected` | API | Presenting revoked refresh token returns 401 and revokes all user sessions. |
+| **TC-AUTH-28** | `test_auth_api.py::test_refresh_with_invalid_token` | API | Unknown refresh token returns HTTP 401. |
+| **TC-AUTH-29** | `test_auth_api.py::test_logout_revokes_refresh_token` | API | Calling `/logout` marks refresh token revoked; subsequent refresh returns 401. |
+| **TC-AUTH-30** | `test_auth_api.py::test_customer_access_to_customer_endpoint` | API | Customer access to `get_current_active_customer` succeeds (200 OK). |
+| **TC-AUTH-31** | `test_auth_api.py::test_customer_denied_admin_access` | API | Customer accessing `get_current_active_admin` is denied with HTTP 403 Forbidden. |
+| **TC-AUTH-32** | `test_auth_api.py::test_admin_access_to_admin_endpoint` | API | Admin accessing `get_current_active_admin` succeeds (200 OK). |
+| **TC-AUTH-33** | `test_auth_api.py::test_admin_access_to_me` | API | Admin accessing `/me` returns profile with `role="ADMIN"`. |
+| **TC-AUTH-34** | `test_auth_api.py::test_inactive_user_rejected` | API | Suspended/locked user is rejected with HTTP 403 Forbidden. |
+| **TC-AUTH-35** | `test_auth_api.py::test_login_rate_limiting` | API | 11th consecutive login attempt within 60 seconds returns HTTP 429 with `Retry-After`. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |

@@ -149,16 +149,67 @@ If two identical scan requests arrive simultaneously (e.g., two devices attempti
 
 ---
 
-## 6. Authentication & Session Security
+## 6. Authentication & Session Security (Phase 3 Specification)
 
-- **Password Storage:** `bcrypt` with minimum cost factor of 12. Plain passwords are never logged, cached, or transmitted in plaintext.
-- **Token Security:**
-  - `Access Token`: Standard JWT, HMAC-SHA256, 15-minute TTL. Carries `user_id`, `email`, and `role`.
-  - `Refresh Token`: Opaque high-entropy cryptographically random string (or long-lived JWT), stored hashed in database, 7-day TTL.
-- **Client Storage:**
-  - **Flutter App:** `FlutterSecureStorage` (iOS Keychain / Android EncryptedSharedPreferences).
-  - **Admin Web App:** In-memory storage for access tokens; HttpOnly, SameSite=Strict, Secure cookies for refresh tokens.
-- **Session Revocation:** Logout invalidates the refresh token in the database, preventing subsequent token renewals.
+### 6.1 Password Storage & Cryptographic Verification
+- **Primary Algorithm:** `bcrypt` with cost factor of 12 rounds (`$2b$12$...`).
+- **Input Validation:** Enforces strict password complexity policy before hashing:
+  - Minimum 8 characters, maximum 128 characters.
+  - At least 1 uppercase letter (`A-Z`).
+  - At least 1 lowercase letter (`a-z`).
+  - At least 1 numeric digit (`0-9`).
+  - At least 1 special character (`!@#$%^&*()_+-=[]{}|;:,.<>?`).
+- **Timing Attack Immunity:** Authentication verifies passwords in constant time. When an unregistered email address is queried, the server computes a verification against a pre-computed standard dummy bcrypt hash, ensuring the request processing duration is identical for existing vs. non-existing accounts, neutralizing user enumeration via response latency analysis.
+- **Zero Plaintext Principle:** Plaintext passwords are never logged, cached, persisted, or returned in API responses.
+
+### 6.2 JWT Architecture & Algorithm Allowlisting
+- **Access Tokens:** Standard RFC 7519 JSON Web Tokens signed with HMAC-SHA256 (`HS256`).
+- **Token Claims:**
+  - `sub`: User's canonical UUID string.
+  - `role`: User role string (`CUSTOMER` or `ADMIN`).
+  - `type`: Explicit token type identifier (`access`).
+  - `iat`: Epoch timestamp of issuance.
+  - `exp`: Epoch timestamp of expiration (15 minutes from issuance).
+- **Algorithm Confusion Defense:** The decoding pipeline strictly enforces `algorithms=["HS256"]`. Tokens with `alg: "none"` or asymmetric algorithm headers are automatically rejected at signature verification.
+- **Secret Separation:** `JWT_SECRET_KEY` is loaded strictly from environment configuration and kept completely distinct from `SECRET_KEY` and `CODE_HMAC_SECRET_KEY`.
+
+### 6.3 Refresh Token Lifecycle & Concurrency-Safe Rotation
+- **Token Entropy:** Refresh tokens are 32-byte CSPRNG hexadecimal strings (64 characters, 256 bits of entropy) generated using Python's `secrets.token_hex(32)`.
+- **Hashed Storage:** Raw refresh tokens are delivered only to the requesting client. The database persists only `SHA-256(raw_refresh_token)` in the `refresh_tokens` table. Even with full database read access, an adversary cannot forge or present valid refresh tokens.
+- **Single-Use Rotation:** Every invocation of `POST /api/v1/auth/refresh` immediately revokes the presented refresh token and issues a fresh token pair.
+- **Reuse Detection & Session Invalidation (Theft Response):**
+  - If a refresh token whose hash is marked `is_revoked = True` is ever presented again, the system recognizes an active session hijack or token replay attack.
+  - The security pipeline immediately triggers an automatic emergency revocation of **all active refresh tokens** belonging to that `user_id`, terminating all concurrent customer sessions across all devices.
+  - An `InvalidRefreshTokenException` (HTTP 401) is returned.
+- **Session Revocation (Logout):** Invoking `POST /api/v1/auth/logout` sets `is_revoked = True` on the submitted refresh token in PostgreSQL.
+
+### 6.4 Server-Side Role-Based Access Control (RBAC)
+Authorization is enforced through declarative FastAPI dependency hierarchies:
+```python
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+get_current_user            # Decodes JWT, validates sub claim, loads User from DB
+get_current_active_user     # Asserts user.status == UserStatus.ACTIVE (rejects SUSPENDED/LOCKED)
+get_current_active_customer # Asserts user.role == UserRole.CUSTOMER (HTTP 403 otherwise)
+get_current_active_admin    # Asserts user.role == UserRole.ADMIN (HTTP 403 otherwise)
+```
+- Client-side routing protections are treated purely as UI convenience; the backend strictly guarantees role enforcement independently on every request.
+
+### 6.5 Initial Administrator Bootstrap Security
+- **No Public Admin Registration:** The registration endpoint `/api/v1/auth/register` hardcodes `UserRole.CUSTOMER`. Any `role` field submitted in registration payloads is discarded (`extra="ignore"`).
+- **Secure CLI Bootstrap (`backend/scripts/create_admin.py`):**
+  - Reads `FIRST_SUPERADMIN_EMAIL`, `FIRST_SUPERADMIN_PASSWORD`, and `FIRST_SUPERADMIN_NAME` from environment variables or secure terminal prompt.
+  - Enforces identical password complexity validation.
+  - Queries database to ensure idempotency (skips creation if an admin with that email already exists).
+  - Never prints passwords to logs or console output.
+
+### 6.6 Abuse Prevention & In-Memory Rate Limiting
+- **Endpoint Limits:**
+  - `POST /api/v1/auth/register`: 5 requests per IP per 60 seconds.
+  - `POST /api/v1/auth/login`: 10 requests per IP per 60 seconds.
+  - `POST /api/v1/auth/refresh`: 20 requests per IP per 60 seconds.
+- **DoS Immunity Design:** Accounts are never locked permanently due to failed login attempts. Only the IP and endpoint are rate-limited via HTTP 429 (`Retry-After` header), preventing third-party malicious locking of customer accounts.
+- **Reverse Proxy Support:** The rate limiter resolves client IP via `X-Forwarded-For` header when deployed behind trusted reverse proxies (e.g. NGINX, Cloudflare).
+- **Multi-Worker Note:** The current in-process token-bucket implementation stores state in local process memory. In multi-worker Uvicorn configurations, effective request limits scale by the worker count. For enterprise clustered environments, Redis-backed rate limiting (Redis + Lua script) is recommended.
 
 ---
 

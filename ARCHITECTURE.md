@@ -101,6 +101,7 @@ flowchart TD
 ```mermaid
 erDiagram
     USERS ||--o{ WALLETS : owns
+    USERS ||--o{ REFRESH_TOKENS : maintains
     USERS ||--o{ REDEMPTIONS : requests
     USERS ||--o{ PRODUCT_CODES : redeems
     USERS ||--o{ FRAUD_LOGS : flags
@@ -232,6 +233,18 @@ erDiagram
         string ip_address
         timestamp created_at
     }
+
+    REFRESH_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        string token_hash UK "Indexed SHA-256"
+        boolean is_revoked "Default false"
+        string user_agent "Nullable"
+        string ip_address "Nullable"
+        timestamp expires_at
+        timestamp created_at
+        timestamp updated_at
+    }
 ```
 
 ---
@@ -291,3 +304,52 @@ erDiagram
 | **DMZ / Ingress** | Nginx / Caddy Reverse Proxy | TLS Handshake, Public HTTPS | Public HTTPS (443) |
 | **Application Enclave** | FastAPI Backend Service | JWT Secret, `CODE_HMAC_SECRET_KEY`, Business Logic | Proxy Only (Internal 8000) |
 | **Data Enclave** | PostgreSQL Database | Keyed HMAC Digests, User Data, Append-Only Ledger | Backend Service Only (Internal 5432) |
+
+---
+
+## 6. Authentication & Token Lifecycle Data Flow
+
+The following sequence diagram details the zero-trust token issuance, single-use refresh rotation, and automatic reuse detection:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client as Customer / Admin Client
+    participant GW as Rate Limiter & Auth Router
+    participant Svc as AuthService
+    participant Sec as Security Engine (bcrypt/JWT)
+    participant DB as PostgreSQL Database
+
+    Note over Client,DB: 1. Registration Journey (Customer)
+    Client->>GW: POST /api/v1/auth/register (email, password, full_name)
+    GW->>Svc: register_customer(payload)
+    Svc->>Sec: enforce_password_strength(password)
+    Svc->>Sec: hash_password(password) -> bcrypt $2b$12$...
+    Svc->>DB: INSERT users (role=CUSTOMER) & INSERT wallets (balance=0) [ATOMIC]
+    DB-->>Svc: User & Wallet committed
+    Svc-->>Client: 201 Created (User profile, no tokens)
+
+    Note over Client,DB: 2. Login & Token Issuance
+    Client->>GW: POST /api/v1/auth/login (email, password)
+    GW->>Svc: authenticate_user(email, password)
+    Svc->>DB: SELECT * FROM users WHERE email = :email
+    Svc->>Sec: verify_password(plain, hash) [Constant-Time]
+    Svc->>Sec: create_access_token(user_id, role) -> JWT HS256 (15 min)
+    Svc->>Sec: create_refresh_token_value() -> 64-char hex
+    Svc->>DB: INSERT refresh_tokens (token_hash=SHA256(raw), is_revoked=false, expires_in=7d)
+    Svc-->>Client: 200 OK (access_token, refresh_token)
+
+    Note over Client,DB: 3. Single-Use Refresh Token Rotation
+    Client->>GW: POST /api/v1/auth/refresh (refresh_token)
+    GW->>Svc: rotate_refresh_token(raw_token)
+    Svc->>DB: SELECT * FROM refresh_tokens WHERE token_hash = SHA256(raw)
+    alt Token is valid and NOT revoked
+        Svc->>DB: UPDATE refresh_tokens SET is_revoked = true WHERE id = :old_id
+        Svc->>Sec: Issue new access token + new refresh token
+        Svc->>DB: INSERT refresh_tokens (new_token_hash, is_revoked=false)
+        Svc-->>Client: 200 OK (new access_token, new refresh_token)
+    else Token is already revoked (Token Theft Replay Detected)
+        Svc->>DB: UPDATE refresh_tokens SET is_revoked = true WHERE user_id = :user_id
+        Svc-->>Client: 401 Unauthorized ("Invalid or expired refresh token")
+    end
+```

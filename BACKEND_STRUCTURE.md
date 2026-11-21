@@ -27,21 +27,23 @@ backend/
 │   ├── env.py                        # Migration environment configuration
 │   ├── script.py.mako                # Migration template
 │   └── versions/                     # Migration script history
-│       ├── 001_initial_schema.py
-│       └── 002_add_indexes.py
+│       ├── 001_initial_schema.py     # All 10 domain entities (Phase 2)
+│       └── 002_add_refresh_tokens.py # Refresh tokens table & indexes (Phase 3)
 ├── alembic.ini                       # Alembic CLI config
+├── scripts/                          # Administrative and operational CLI scripts
+│   └── create_admin.py               # Idempotent superadmin CLI bootstrap script
 ├── app/
 │   ├── __init__.py
 │   ├── main.py                       # FastAPI application factory & lifespan
 │   ├── api/                          # API routing layer
 │   │   ├── __init__.py
-│   │   ├── deps.py                   # Dependency injection (get_db, get_current_user, require_admin)
+│   │   ├── deps.py                   # Dependency injection (get_db, get_current_user, RBAC guards)
 │   │   └── v1/
 │   │       ├── __init__.py
 │   │       ├── router.py             # Master v1 router aggregating sub-routers
 │   │       └── endpoints/
 │   │           ├── __init__.py
-│   │           ├── auth.py           # Register, login, refresh, profile
+│   │           ├── auth.py           # Register, login, refresh, logout, /me (Phase 3)
 │   │           ├── products.py       # Product catalog CRUD (Admin)
 │   │           ├── batches.py        # Batch creation, code generation, export (Admin)
 │   │           ├── codes.py          # Code claim, verification, manual entry (Customer)
@@ -52,11 +54,11 @@ backend/
 │   ├── core/                         # Cross-cutting foundational modules
 │   │   ├── __init__.py
 │   │   ├── config.py                 # Pydantic Settings (Environment variables)
-│   │   ├── security.py               # Bcrypt password hashing, JWT creation/verification
+│   │   ├── security.py               # Bcrypt password hashing, JWT creation/verification, token hashing
 │   │   ├── hashing.py                # Keyed HMAC-SHA256 code hashing (using CODE_HMAC_SECRET_KEY)
 │   │   ├── generator.py              # CSPRNG Crockford Base32 code & serial generation
 │   │   ├── qr_service.py             # QR image rendering (PNG/SVG) and ZIP streaming
-│   │   ├── rate_limit.py             # Progressive throttling & endpoint-scoped rate limiting
+│   │   ├── rate_limit.py             # Fixed-window token bucket IP rate limiter
 │   │   └── exceptions.py             # Custom domain exception classes & handlers
 │   ├── db/                           # Database connection & base models
 │   │   ├── __init__.py
@@ -66,6 +68,7 @@ backend/
 │   ├── models/                       # SQLAlchemy 2.0 ORM domain entities
 │   │   ├── __init__.py
 │   │   ├── user.py                   # User & UserRole models
+│   │   ├── refresh_token.py          # RefreshToken model with hashed token storage (Phase 3)
 │   │   ├── product.py                # Product model
 │   │   ├── batch.py                  # Batch model
 │   │   ├── product_code.py           # ProductCode model
@@ -76,6 +79,7 @@ backend/
 │   │   └── audit_log.py              # AuditLog model
 │   ├── schemas/                      # Pydantic v2 validation & response DTOs
 │   │   ├── __init__.py
+│   │   ├── auth.py                   # RegisterRequest, LoginRequest, RefreshRequest, TokenResponse (Phase 3)
 │   │   ├── user.py                   # UserCreate, UserLogin, UserResponse, Token
 │   │   ├── product.py                # ProductCreate, ProductUpdate, ProductResponse
 │   │   ├── batch.py                  # BatchCreate, BatchResponse, BatchSummary
@@ -87,7 +91,7 @@ backend/
 │   │   └── common.py                 # PaginatedResponse[T], ErrorResponse
 │   └── services/                     # Pure business logic orchestrators
 │       ├── __init__.py
-│       ├── auth_service.py           # User authentication & token management
+│       ├── auth_service.py           # User registration, login, refresh rotation, admin creation (Phase 3)
 │       ├── batch_service.py          # Batch scheduling & parallel code generation
 │       ├── claim_service.py          # Atomic verification, claim & ledger crediting
 │       ├── wallet_service.py         # Append-only ledger querying & mathematical balance invariant verification
@@ -95,9 +99,14 @@ backend/
 │       └── fraud_service.py          # Progressive backoff, anomaly scoring & rate limit enforcement
 ├── tests/
 │   ├── conftest.py                   # Pytest fixtures (Test DB, HTTPX async client, auth headers)
-│   ├── unit/                         # Unit tests
-│   │   ├── test_security.py          # Test password hashing, JWT expiry, code generator
-│   │   └── test_hashing.py           # Test HMAC-SHA256 normalization and collision resistance
+│   ├── auth/                         # Phase 3 authentication test suite (44 automated tests)
+│   │   ├── __init__.py
+│   │   ├── conftest.py               # Auth test harness with SQLite static pool and mock users
+│   │   ├── test_security.py          # 22 security unit tests (bcrypt, JWT, token hashing)
+│   │   └── test_auth_api.py          # 22 integration tests (register, login, rotation, RBAC, 429)
+│   ├── test_health.py                # Health endpoint smoke tests
+│   ├── test_db_config.py             # Database engine & session lifecycle tests
+│   └── test_models.py                # All 10 domain models CRUD & constraint tests
 │   └── integration/                  # Integration tests
 │       ├── test_auth_api.py          # Customer & Admin login tests
 │       ├── test_batch_generation.py  # Batch code generation & export

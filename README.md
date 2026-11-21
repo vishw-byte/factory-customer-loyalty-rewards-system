@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 2 - Database Foundation](https://img.shields.io/badge/Phase-2%20Database%20Foundation%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 3 - Authentication & Authorization](https://img.shields.io/badge/Phase-3%20Auth%20%26%20RBAC%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -191,18 +191,71 @@ flutter run
 
 ---
 
-## 5. Development Verification Summary (Phase 1 & Phase 2)
+## 5. Development Verification Summary (Phases 1, 2, and 3)
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
+| **Backend (Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.7s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **60 passed in 8.17s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
 
 ---
 
-## 6. Project Documentation Index
+## 6. Authentication & Authorization Architecture (Phase 3)
+
+The platform implements an enterprise-grade, zero-trust authentication subsystem:
+
+### 6.1 Authentication API Endpoints
+All endpoints are versioned under `/api/v1/auth`:
+
+| Method | Endpoint | Access | Description | Rate Limit |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/auth/register` | Public | Customer self-registration. Hashes password with bcrypt (12 rounds) and creates zero-balance wallet atomically. Role is strictly `CUSTOMER`. | 5 req / 60s per IP |
+| `POST` | `/api/v1/auth/login` | Public | Authenticates customer or admin. Issues 15-min JWT access token and 7-day opaque refresh token. Timing-safe verification prevents email enumeration. | 10 req / 60s per IP |
+| `POST` | `/api/v1/auth/refresh` | Public | Rotates refresh token (single-use). Revokes presented token; detects reuse and terminates all user sessions if revoked token is re-submitted. | 20 req / 60s per IP |
+| `POST` | `/api/v1/auth/logout` | Authenticated | Revokes the submitted refresh token in database. | N/A |
+| `GET` | `/api/v1/auth/me` | Authenticated | Returns current authenticated user profile (`id`, `email`, `full_name`, `role`, `status`). | Standard |
+
+### 6.2 Password Security & Cryptography
+- **Hashing Algorithm:** `bcrypt` (12 rounds) with explicit type validation and constant-time verification.
+- **Complexity Policy:** Enforced via Pydantic validator: $\ge 8$ characters, at least 1 uppercase letter, 1 lowercase letter, 1 digit, and 1 special symbol (`!@#$%^&*...`).
+- **Timing Defense:** Verification runs against a dummy hash when an unknown email is supplied, guaranteeing identical timing characteristics to prevent user enumeration attacks.
+
+### 6.3 JWT & Refresh Token Lifecycle
+- **Access Token:** Short-lived (15 minutes), signed with `HS256`. Carries `sub` (user UUID), `role` (`CUSTOMER` / `ADMIN`), and `type` (`access`). Strictly allowlists `HS256` to neutralize algorithm confusion (`alg: none`) exploits.
+- **Refresh Token:** 32-byte CSPRNG hex string (64 characters). Raw token is returned only to client; only `SHA-256(raw_token)` is persisted in PostgreSQL table `refresh_tokens`.
+- **Token Rotation & Reuse Detection:** Every refresh issues a new token and revokes the old one. If a revoked refresh token is presented, the system treats it as an active session hijack and automatically revokes **all** active tokens belonging to that user.
+
+### 6.4 Role-Based Access Control (RBAC)
+Server-side dependencies injected into FastAPI routes:
+- `get_current_user`: Validates JWT signature, expiration, and loads user from database.
+- `get_current_active_user`: Ensures user status is `ACTIVE` (rejects `SUSPENDED` / `LOCKED` with HTTP 403).
+- `get_current_active_customer`: Restricts access to users with role `CUSTOMER`.
+- `get_current_active_admin`: Restricts access to users with role `ADMIN`.
+
+### 6.5 Admin Bootstrap Procedure
+Public admin self-registration is strictly prohibited. To seed the initial factory administrator safely:
+```bash
+cd backend
+# Set environment variables or supply credentials interactively:
+FIRST_SUPERADMIN_EMAIL="admin@factory.com" \
+FIRST_SUPERADMIN_PASSWORD="AdminSecurePassword2026!" \
+FIRST_SUPERADMIN_NAME="Factory SuperAdmin" \
+python scripts/create_admin.py
+```
+The script validates password complexity, checks for existing admin accounts, and is fully idempotent.
+
+### 6.6 Abuse Prevention & In-Memory Rate Limiting
+- Applied per-IP using an in-process fixed-window token bucket algorithm.
+- Exceeding thresholds returns HTTP 429 with `Retry-After` header.
+- **Multi-Worker Note:** State is maintained in memory per worker process. In multi-worker deployments (e.g. 4 Uvicorn workers), effective rate limits multiply by worker count. For high-scale clustered deployments, replace with Redis-backed distributed rate limiting (e.g., Redis + Lua token bucket).
+
+---
+
+## 7. Project Documentation Index
 
 | Document | Purpose & Description |
 | :--- | :--- |
@@ -223,9 +276,9 @@ flutter run
 
 ---
 
-## 7. Current Phase Status
+## 8. Current Phase Status
 
 > [!NOTE]
-> **Phase 2 (Backend & Database Foundation): COMPLETE & VERIFIED.**
-> All 10 domain models, async session management, connection pooling, check constraints, and Alembic migrations have been implemented and validated with 16 automated tests (99% coverage).
-> Customer & Admin Authentication commences in **Phase 3** following stakeholder review and formal sign-off.
+> **Phase 3 (Authentication and Authorization): COMPLETE & VERIFIED.**
+> All 5 auth APIs, JWT lifecycle, bcrypt password hashing, refresh-token rotation with reuse detection, Alembic migration 002, admin bootstrap CLI, RBAC dependencies, and in-process rate limiting have been implemented and verified with 44 automated tests (60 total repository tests passing).
+> Product, Batch, and QR Code generation commences in **Phase 4** following stakeholder review and formal sign-off.

@@ -142,11 +142,33 @@ This document maintains a transparent, chronologically ordered record of signifi
 
 ---
 
-### Entry AI-LOG-07: [RESERVED FOR PHASE 3 AUTHENTICATION & SECURITY DOMAIN]
-- **Date & Timestamp:** *(Pending Phase 3 implementation)*
+### Entry AI-LOG-07: Phase 3 — Authentication Subsystem, Password Hashing, JWT Lifecycle & Test Isolation
+- **Date & Timestamp:** 2026-11-21T22:30:00+05:30
 - **Interaction Phase:** Phase 3 (Authentication & Authorization)
-- **User Request / Context:** *(To be recorded during Phase 3 execution)*
-- **AI Initial Proposal:** *(To be recorded during execution)*
-- **Identified Mistake / Technical Issue:** *(Document genuine AI error encountered during coding)*
-- **Correction & Remediation:** *(Document technical resolution)*
-- **Verified Outcome:** *(Test verification)*
+- **User Request / Context:** Implement full authentication and authorization: secure password hashing (Argon2id/bcrypt), JWT access tokens (15m), opaque refresh tokens with rotation and reuse detection, Alembic migration 002 for `refresh_tokens`, RBAC dependencies (`get_current_user`, `get_current_active_customer`, `get_current_active_admin`), customer registration with atomic wallet creation, secure admin bootstrap script, in-process rate limiting, and 20+ automated tests.
+- **Genuine AI Errors & Technical Challenges Encountered:**
+  1. *Password Hashing Library Constraint:* The requirements specified Argon2id where compatible. In the network-restricted local Python 3.13 Windows environment, `argon2-cffi` binary wheels were unavailable.
+  2. *Pydantic v2 `EmailStr` Runtime Dependency Missing:* When defining `RegisterRequest` with `EmailStr`, the test runner crashed with:
+     ```
+     ImportError: email-validator is not installed, run `pip install pydantic[email]`
+     ```
+  3. *Flawed Password Strength Unit Test Parameter:* In `test_security.py`, `"short1!A"` was parameterized as a failing test case for minimum length ($<8$). However, `"short1!A"` contains exactly 8 characters and all required character classes, causing `test_enforce_password_strength_weak[short1!A]` to fail.
+  4. *Pydantic v2 Deprecation Warning:* In `app/schemas/auth.py`, `Field(strip_whitespace=True)` triggered `PydanticDeprecatedSince20: Support for 'strip_whitespace' being passed to 'Field' is deprecated in Pydantic v2`.
+  5. *SQLAlchemy SQLite UUID Type Processor Attribute Error:* In `get_user_from_token`, the query was written as `select(User).where(User.id == user_id)` where `user_id` was a `str` extracted from JWT claim `sub`. In SQLite, SQLAlchemy's custom UUID dialect processor attempted `value = value.hex`, crashing with `AttributeError: 'str' object has no attribute 'hex'`.
+  6. *Weak Password Endpoint Returning 500 Instead of 422:* Password strength was initially validated only inside `auth_service.py` (`register_customer`), raising a standard Python `ValueError`. FastAPI treats unhandled `ValueError` in route handlers as an unhandled exception returning HTTP 500 instead of HTTP 422.
+  7. *RFC Domain Rejection in Test Fixture:* In `backend/tests/auth/conftest.py`, `ADMIN_EMAIL = "admin@factory.local"` was rejected with HTTP 422 by Pydantic's `EmailStr` / `email-validator` because `.local` is not a recognized deliverable top-level domain.
+  8. *Rate Limiter Cross-Test Bleed:* The in-process token bucket rate limiter maintained state in module-level `_buckets[(endpoint, ip)]`. Successive integration tests executing within the same pytest session accumulated call counts against `testclient` host IP, prematurely triggering HTTP 429 in unrelated downstream tests.
+- **Correction & Remediation:**
+  1. *Standardized on Bcrypt 12 Rounds:* Verified that `bcrypt 5.0` was present in the virtual environment. Implemented secure password hashing via `bcrypt.hashpw` with cost factor 12, constant-time `bcrypt.checkpw`, and explicit type checking. Documented the rationale in `SECURITY.md`.
+  2. *Added Email Validator:* Installed `pydantic[email]>=2.9.0` (`email-validator 2.4.0`) and updated `backend/requirements.txt`.
+  3. *Corrected Weak Password Test Case:* Replaced `"short1!A"` with `"sh0rt!A"` (7 characters, legitimately failing minimum length constraint).
+  4. *Resolved Pydantic v2 Deprecation:* Removed `strip_whitespace=True` from `Field(...)` and delegated stripping to `@field_validator("full_name")`. Added `model_config = {"extra": "ignore"}` to silently discard unpermitted fields (such as `role`).
+  5. *Safe UUID Type Coercion:* Refactored `get_user_from_token` to convert `user_id` string to `uuid.UUID(str(user_id))` with try-except handling that raises `CredentialsException` on malformed UUID strings.
+  6. *Schema-Level Password Strength Validation:* Added `@field_validator("password")` on `RegisterRequest` invoking `enforce_password_strength(v)`. This allows Pydantic to intercept non-compliant passwords during request body parsing and return standard HTTP 422 Unprocessable Entity.
+  7. *Standardized Test Email Domains:* Changed `ADMIN_EMAIL` to `admin@factory.com` in test fixtures.
+  8. *Test Rate Limiter Reset Fixture:* Added an `autouse=True` fixture `reset_rate_limiter` in `backend/tests/auth/conftest.py` that clears `_rl_module._buckets` before and after each test run, ensuring 100% test isolation.
+- **Verified Outcome:**
+  - 22/22 security unit tests passed.
+  - 22/22 authentication API integration tests passed.
+  - Full backend test suite passed: **60/60 tests green** in 8.17s.
+  - All Phase 3 requirements, database migration `002_add_refresh_tokens`, and admin CLI bootstrap verified.
