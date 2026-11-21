@@ -15,6 +15,7 @@ from app.models.redemption import Redemption, RedemptionStatus
 from app.models.fraud_log import FraudLog, FraudReason, FraudSeverity
 from app.models.audit_log import AuditLog
 from app.models.refresh_token import RefreshToken
+from app.models.batch_export import BatchExport
 
 __all__ = [
     "User",
@@ -23,6 +24,7 @@ __all__ = [
     "Product",
     "Batch",
     "BatchStatus",
+    "BatchExport",
     "ProductCode",
     "CodeStatus",
     "Wallet",

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
+    from app.models.batch_export import BatchExport
     from app.models.product import Product
     from app.models.product_code import ProductCode
 
@@ -36,6 +37,7 @@ class Batch(Base):
         CheckConstraint("quantity > 0", name="check_batch_quantity_positive"),
         CheckConstraint("claimed_count >= 0", name="check_batch_claimed_count_non_negative"),
         CheckConstraint("generated_count >= 0", name="check_batch_generated_count_non_negative"),
+        CheckConstraint("generated_count <= quantity", name="check_batch_generated_count_le_quantity"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -75,4 +77,7 @@ class Batch(Base):
     product: Mapped["Product"] = relationship("Product", back_populates="batches")
     product_codes: Mapped[List["ProductCode"]] = relationship(
         "ProductCode", back_populates="batch", cascade="all, delete-orphan"
+    )
+    batch_export: Mapped[Optional["BatchExport"]] = relationship(
+        "BatchExport", back_populates="batch", cascade="all, delete-orphan", uselist=False
     )
