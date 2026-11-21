@@ -137,7 +137,7 @@ The Phase 4 test suite (`backend/tests/products_batches/`) comprises 31 tests ac
 
 ### 3.1.3 Phase 5 Secure Product Code Generation & Keyed HMAC Automated Test Suite
 
-The Phase 5 test suite (`backend/tests/codes/`) comprises 25 tests across cryptographic generation, keyed HMAC hashing, one-time export, admin revocation, and RBAC:
+The Phase 5 test suite (`backend/tests/codes/`) comprises 30 tests across cryptographic generation, keyed HMAC hashing, AES-256-GCM encrypted export lifecycle, admin revocation, status aliases, and RBAC:
 
 | Test ID | Test File / Function | Scope | Assertion / Verification |
 | :--- | :--- | :--- | :--- |
@@ -158,14 +158,19 @@ The Phase 5 test suite (`backend/tests/codes/`) comprises 25 tests across crypto
 | **TC-CODE-15** | `test_code_generation_api.py::test_generate_codes_inactive_batch` | Invariant | Generating codes for `VOID` or `EXPIRED` batch returns HTTP 400 Bad Request. |
 | **TC-CODE-16** | `test_code_generation_api.py::test_generate_codes_inactive_product` | Invariant | Generating codes when parent product is deactivated returns HTTP 400 Bad Request. |
 | **TC-CODE-17** | `test_code_generation_api.py::test_generate_codes_zero_or_negative_count` | Validation | Requesting count $\le 0$ returns HTTP 422 Unprocessable Entity. |
-| **TC-CODE-18** | `test_code_generation_api.py::test_export_codes_csv_manifest_success` | API | Admin exports packaging CSV manifest (`serial_number,product_code,qr_payload`). |
-| **TC-CODE-19** | `test_code_generation_api.py::test_export_codes_purged_after_download` | Security | Second export request fails with HTTP 400 because plaintext was purged from RAM. |
-| **TC-CODE-20** | `test_code_generation_api.py::test_list_batch_codes_admin` | API | Lists batch codes with pagination; safe response never exposes plaintext or digest. |
-| **TC-CODE-21** | `test_code_generation_api.py::test_list_all_codes_admin_with_filters` | API | Global code listing with serial number search and status filtering. |
-| **TC-CODE-22** | `test_code_generation_api.py::test_get_code_detail_admin` | API | Fetches single code details by UUID with batch metadata. |
-| **TC-CODE-23** | `test_code_generation_api.py::test_revoke_active_code_success` | State | Admin revokes unredeemed code: updates status to `REVOKED`, sets `revoked_at`, logs audit. |
-| **TC-CODE-24** | `test_code_generation_api.py::test_revoke_redeemed_code_rejected` | Invariant | Attempting to revoke an already `REDEEMED` code returns HTTP 400 Bad Request. |
-| **TC-CODE-25** | `test_code_generation_api.py::test_customer_denied_code_admin_endpoints` | RBAC | Customer accounts receive HTTP 403; unauthenticated requests receive HTTP 401. |
+| **TC-CODE-18** | `test_code_generation_api.py::test_secure_export_lifecycle_with_bounded_retries` | API | Admin exports packaging CSV manifest; allows up to 3 downloads to survive network drops; 4th fails (400). |
+| **TC-CODE-19** | `test_code_generation_api.py::test_export_without_generation_rejected` | Security | Export request before generation returns HTTP 400 Bad Request. |
+| **TC-CODE-20** | `test_code_generation_api.py::test_admin_list_codes_pagination_and_masking` | API | Lists batch codes with pagination; safe response never exposes plaintext or digest. |
+| **TC-CODE-21** | `test_code_generation_api.py::test_admin_get_code_details` | API | Fetches single code details by UUID with batch metadata. |
+| **TC-CODE-22** | `test_code_generation_api.py::test_admin_revoke_unclaimed_code` | State | Admin revokes unredeemed code: updates status to `REVOKED`, sets `revoked_at`, logs audit. |
+| **TC-CODE-23** | `test_code_generation_api.py::test_admin_revoke_claimed_code_rejected` | Invariant | Attempting to revoke an already `REDEEMED` code returns HTTP 400 Bad Request. |
+| **TC-CODE-24** | `test_code_generation_api.py::test_customer_denied_code_generation_and_export` | RBAC | Customer accounts receive HTTP 403; unauthenticated requests receive HTTP 401. |
+| **TC-CODE-25** | `test_code_generation_api.py::test_unauthenticated_denied_code_operations` | Security | Unauthenticated requests receive HTTP 401 Unauthorized. |
+| **TC-CODE-26** | `test_generator_hashing.py::test_manifest_encryption_roundtrip` | Crypto | AES-256-GCM encrypts and decrypts packaging CSV manifest with 12-byte nonce. |
+| **TC-CODE-27** | `test_generator_hashing.py::test_manifest_encryption_tamper_detection` | Crypto | Flipping any bit in AES-256-GCM ciphertext raises `InvalidTag` on decryption. |
+| **TC-CODE-28** | `test_code_generation_api.py::test_explicit_finalize_purges_manifest_immediately` | Security | Admin explicitly finalizes manifest via POST `/finalize`; scrubs ciphertext and blocks re-download (400). |
+| **TC-CODE-29** | `test_code_generation_api.py::test_export_creates_audit_log_record` | Audit | Downloading manifest creates immutable `AuditLog` entry with attempt count and IP. |
+| **TC-CODE-30** | `test_code_generation_api.py::test_list_codes_status_filter_aliases_and_validation` | API | Filter by `UNCLAIMED` (maps to `ACTIVE`) and `CLAIMED` (maps to `REDEEMED`); invalid status returns 400. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |

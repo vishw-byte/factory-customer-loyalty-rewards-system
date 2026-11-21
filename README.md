@@ -195,11 +195,11 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
-| **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 25 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, one-time CSV export, revocation tests | **25 passed in 6.11s** |
+| **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 30 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export, revocation tests | **30 passed in 8.10s** |
 | **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
 | **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **116 passed in 28.53s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **121 passed in 30.51s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -324,20 +324,24 @@ Phase 5 introduces the high-entropy, zero-knowledge cryptographic product code g
 - Prevents concurrent generation requests from exceeding remaining batch capacity (`batch.quantity - batch.generated_count`).
 - Automatically transitions batch status from `PENDING_GENERATION` or `DRAFT` to `ACTIVE` once codes are generated.
 
-### 8.4 One-Time Ephemeral Manifest Export Protocol
+### 8.4 Ephemeral Encrypted Manifest Export Architecture
 - Plaintext codes cannot be recovered from database HMAC digests after generation.
-- Codes are temporarily held in an in-memory staging dictionary (`_pending_exports`) immediately following generation.
-- Authenticated administrators call `GET /api/v1/admin/batches/{batch_id}/codes/export` to stream a packaging CSV manifest (`serial_number,product_code,qr_payload`).
-- **Immediate In-Memory Purge:** The manifest stream pops and deletes the staged plaintext codes from RAM upon download. Subsequent calls return HTTP 400 Bad Request.
+- To guarantee **multi-worker reliability**, **server-restart resilience**, and **interrupted download recovery**, the manifest CSV is encrypted using **AES-256-GCM** with a key derived from `CODE_HMAC_SECRET_KEY` and persisted to the `batch_exports` database table.
+- **Bounded Download Retries:** Allows up to `max_downloads = 3` download attempts within a 24-hour TTL (`expires_at`), preventing irreversible data loss if a network drop interrupts file streaming.
+- **Explicit Finalization:** Administrators can explicitly burn/finalize the manifest at any time via `POST /api/v1/admin/batches/{batch_id}/codes/export/finalize`.
+- **Automatic Ciphertext Scrubbing:** Once 3 downloads occur, 24 hours elapse, or the administrator finalizes, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`.
+- **Audit Logging:** Every packaging export download and finalization records an immutable `AuditLog` entry capturing admin ID, batch ID, attempt number, and client IP.
 
 ### 8.5 Admin Code Management APIs
 
 | Method | Endpoint | Description | Invariants & Security Guards |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/admin/batches/{batch_id}/generate-codes` | Generate high-entropy codes for batch | Batch must exist, be active/pending, associated product must be active. Pessimistic row locking prevents over-generation. |
-| `GET` | `/api/v1/admin/batches/{batch_id}/codes/export` | One-time packaging CSV manifest stream | Streams `serial_number,product_code,qr_payload`. Purges plaintext from RAM immediately. Second call fails (400). |
+| `POST` | `/api/v1/admin/batches/{batch_id}/generate-codes` | Generate high-entropy codes for batch | Batch must exist, be active/pending, associated product must be active. Pessimistic row locking prevents over-generation. Persists AES-256-GCM encrypted export. |
+| `GET` | `/api/v1/admin/batches/{batch_id}/codes/export` | Packaging CSV manifest stream | Streams decrypted `serial_number,product_code,qr_payload`. Allows up to 3 downloads within 24h. Emits audit log. |
+| `GET` | `/api/v1/admin/batches/{batch_id}/codes/export/status` | Export availability & attempt status | Returns `is_available`, `download_count`, `max_downloads`, and `expires_at`. |
+| `POST` | `/api/v1/admin/batches/{batch_id}/codes/export/finalize` | Explicitly finalize and burn manifest | Immediately scrubs ciphertext payload and prevents further downloads. Emits audit log. |
 | `GET` | `/api/v1/admin/batches/{batch_id}/codes` | List generated codes for a batch | Paginated, filtered by status. Never returns plaintext code or HMAC hash. |
-| `GET` | `/api/v1/admin/codes` | Global code listing with search | Search by serial number, filter by status and batch. Returns safe DTOs only. |
+| `GET` | `/api/v1/admin/codes` | Global code listing with search | Search by serial number, filter by status (accepts `ACTIVE`/`UNCLAIMED`, `REDEEMED`/`CLAIMED`). |
 | `GET` | `/api/v1/admin/codes/{code_id}` | Detailed code view | Returns metadata, batch details, redemption/revocation timestamps. |
 | `PATCH` | `/api/v1/admin/codes/{code_id}/revoke` | Revoke a compromised or recalled code | Cannot revoke `REDEEMED` codes (400). Sets status to `REVOKED` and timestamps `revoked_at`. Emits audit log. |
 
@@ -367,6 +371,6 @@ Phase 5 introduces the high-entropy, zero-knowledge cryptographic product code g
 ## 10. Current Phase Status
 
 > [!NOTE]
-> **Phase 5 (Secure Product Code Generation): COMPLETE & VERIFIED.**
-> High-entropy CSPRNG Crockford Base32 generator (80 bits true entropy), keyed HMAC-SHA256 deterministic storage with zero plaintext persistence, pessimistic row locking (`with_for_update()`) capacity enforcement, one-time packaging manifest CSV export with immediate in-memory purge, code status management and non-redeemed revocation, and Alembic migration 004 have been implemented and verified with 25 automated tests (**116 total repository tests passing in 28.53s**).
+> **Phase 5 (Secure Product Code Generation): COMPLETE, AUDITED & VERIFIED.**
+> High-entropy CSPRNG Crockford Base32 generator (80 bits true entropy), keyed HMAC-SHA256 deterministic storage with zero plaintext persistence, pessimistic row locking (`with_for_update()`) and database check constraint `generated_count <= quantity`, AES-256-GCM encrypted packaging manifest database storage with bounded download retries (3 attempts within 24-hr TTL) for interrupted download recovery, explicit `/finalize` purge endpoint, audit logging on every download, status query normalization (`UNCLAIMED` -> `ACTIVE`, `CLAIMED` -> `REDEEMED`), code revocation, and Alembic migrations 004 and 005 have been implemented and verified with 30 automated tests (**121 total repository tests passing in 30.51s**).
 > Customer code scanning and redemption pipeline commences in **Phase 6** following stakeholder review and formal sign-off.

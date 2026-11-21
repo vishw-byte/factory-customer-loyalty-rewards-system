@@ -60,11 +60,20 @@ The Customer Loyalty Rewards System treats reward points as financial liabilitie
 > 5. **Security Implication:** Even if an adversary obtains a full SQL database dump, they cannot perform offline dictionary attacks to uncover unscanned codes because they lack the `CODE_HMAC_SECRET_KEY` required to verify candidate codes.
 > 6. Plaintext codes exist in memory only during batch creation and export streaming, and are immediately flushed from memory.
 
-### 3.3 Batch Code Generation & Ephemeral Manifest Export Protocol
-- **Pessimistic Concurrency Guard:** The generation service locks the parent `Batch` row via `SELECT ... FOR UPDATE` before capacity validation. This ensures concurrent admin requests cannot over-generate codes beyond `batch.quantity`.
-- **In-Memory Staging (`_pending_exports`):** Because plaintext codes cannot be derived from database HMAC digests, generated codes and QR payloads are staged in a volatile, in-memory dictionary keyed by `batch_id`.
-- **One-Time Streaming Download:** When an authenticated administrator requests `GET /api/v1/admin/batches/{batch_id}/codes/export`, the CSV manifest (`serial_number,product_code,qr_payload`) is generated and streamed. The staged entry is popped and cleared immediately. Subsequent attempts return HTTP 400 Bad Request.
-- **Code Revocation Invariants:** An administrator may revoke an unredeemed code via `PATCH /api/v1/admin/codes/{code_id}/revoke`. If a code has already been claimed (`status == REDEEMED`), revocation is strictly rejected with HTTP 400 Bad Request to protect historical ledger consistency. Every revocation records a timestamp `revoked_at` and an immutable audit log entry.
+### 3.3 Batch Code Generation & Ephemeral Encrypted Manifest Architecture (Post-Phase 5 Audit)
+- **Pessimistic Concurrency Guard:** The generation service locks the parent `Batch` row via `SELECT ... FOR UPDATE` before capacity validation. This ensures concurrent admin requests cannot over-generate codes beyond `batch.quantity`. In addition, database check constraint `check_batch_generated_count_le_quantity` enforces this invariant at the PostgreSQL engine level.
+- **Why In-Memory Staging was Replaced:** A naive in-memory dictionary (`_pending_exports`) fails in real-world multi-worker environments (requests routed across different Uvicorn workers), loses data permanently on server restart, and destroys generated packaging codes if a network disconnect interrupts the download stream.
+- **AES-256-GCM Encrypted Manifest (`batch_exports`):** Generated plaintext codes and QR payloads are formatted into a packaging CSV manifest and encrypted with authenticated AES-256-GCM using a key derived from `CODE_HMAC_SECRET_KEY` via SHA-256. The ciphertext is stored in the database table `batch_exports`.
+- **Multi-Worker & Restart Resilience:** Any FastAPI worker process can query the database, decrypt the manifest on-the-fly, and stream it to the administrator. Plaintext is NEVER stored on disk or in database columns.
+- **Bounded Download Retries (Interrupted Download Defense):** To prevent catastrophic data loss from dropped TCP connections, the manifest allows up to `max_downloads = 3` attempts within a 24-hour TTL (`expires_at`).
+- **Explicit Finalization & Auto-Purge:** Once 3 downloads occur, the 24-hour TTL expires, or the administrator calls `POST /codes/export/finalize`, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`. Subsequent downloads return HTTP 400 Bad Request.
+- **Audit Logging:** Every packaging export download and finalization emits an immutable `AuditLog` entry capturing the downloading administrator's ID, batch ID, download attempt index, and IP address.
+- **Code Status Invariants & Alias Normalization:**
+  - `ACTIVE`: The canonical technical state for an unredeemed ("unclaimed") code available for scanning.
+  - `REDEEMED`: The canonical state for an already claimed code.
+  - `REVOKED`: The canonical state for an administratively invalidated unredeemed code. Claimed codes cannot be revoked (HTTP 400).
+  - `VOID` & `EXPIRED`: Terminal states for recalled batches or past-date codes.
+  - API query parameter `?status=` accepts colloquial aliases `UNCLAIMED` (maps to `ACTIVE`) and `CLAIMED` (maps to `REDEEMED`) without introducing redundant duplicate statuses into the database.
 
 ---
 

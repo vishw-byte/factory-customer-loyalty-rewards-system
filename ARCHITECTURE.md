@@ -109,6 +109,7 @@ erDiagram
 
     PRODUCTS ||--o{ BATCHES : contains
     BATCHES ||--o{ PRODUCT_CODES : generates
+    BATCHES ||--o| BATCH_EXPORTS : stores
 
     WALLETS ||--o{ WALLET_TRANSACTIONS : records
     REWARDS ||--o{ REDEMPTIONS : fulfills
@@ -144,7 +145,7 @@ erDiagram
         uuid product_id FK
         string batch_number UK
         integer quantity
-        integer generated_count
+        integer generated_count "Check <= quantity"
         integer claimed_count
         integer points_override
         string status "DRAFT | PENDING_GENERATION | ACTIVE | EXPIRED | VOID"
@@ -152,6 +153,21 @@ erDiagram
         date expiry_date "Nullable"
         timestamp created_at
         timestamp updated_at
+    }
+
+    BATCH_EXPORTS {
+        uuid id PK
+        uuid batch_id FK,UK
+        uuid created_by_id FK
+        bytes encrypted_payload "AES-256-GCM Ciphertext"
+        bytes nonce "12-byte GCM Nonce"
+        integer download_count "Default 0"
+        integer max_downloads "Default 3"
+        boolean is_finalized "Default false"
+        timestamp expires_at "24-hr TTL"
+        timestamp last_downloaded_at "Nullable"
+        uuid last_downloaded_by_id FK "Nullable"
+        timestamp created_at
     }
 
     PRODUCT_CODES {
@@ -397,7 +413,7 @@ stateDiagram-v2
 
 ## 8. Cryptographic Code Generation & Ephemeral Manifest Export (Phase 5)
 
-### 8.1 Generation & One-Time Export Data Flow
+### 8.1 Generation & Ephemeral Encrypted Manifest Export Data Flow
 
 ```mermaid
 sequenceDiagram
@@ -406,38 +422,46 @@ sequenceDiagram
     participant API as FastAPI Router (/batches)
     participant Svc as CodeService
     participant Gen as Generator & Hasher
-    participant RAM as Volatile RAM (_pending_exports)
+    participant Enc as AES-256-GCM Engine
     participant DB as PostgreSQL Database
 
     Admin->>API: 1. POST /api/v1/admin/batches/{id}/generate-codes {count: N}
     API->>Svc: generate_codes_for_batch(batch_id, count)
     Svc->>DB: BEGIN TRANSACTION (READ COMMITTED)
     Svc->>DB: SELECT * FROM batches WHERE id = :id FOR UPDATE
-    Note over Svc,DB: Pessimistic row lock serializes concurrent generators
+    Note over Svc,DB: Row lock serializes concurrent generators; checks generated_count + count <= quantity
     alt Remaining capacity < count or batch inactive or product inactive
         Svc-->>Admin: 400 Bad Request (Capacity / Inactive error)
     else Capacity Available
         loop For 1 .. count
-            Svc->>Gen: generate_product_code() [80-bit CSPRNG Base32]
+            Svc->>Gen: generate_product_code() [80-bit CSPRNG Crockford Base32]
             Svc->>Gen: compute_code_hash(code, CODE_HMAC_SECRET_KEY)
             Note over Gen: Deterministic HMAC-SHA256 digest
             Svc->>Gen: generate_serial_number()
         end
         Svc->>DB: INSERT INTO product_codes (batch_id, serial, code_hash, status='ACTIVE')
         Svc->>DB: UPDATE batches SET generated_count += count, status = 'ACTIVE'
+        Svc->>Enc: encrypt_manifest(csv_manifest) [AES-256-GCM]
+        Svc->>DB: INSERT/UPDATE batch_exports (encrypted_payload, nonce, max_downloads=3, expires_at=now+24h)
+        Svc->>DB: INSERT audit_logs (action='GENERATE_CODES')
         Svc->>DB: COMMIT TRANSACTION
-        Svc->>RAM: Store plaintext [serial, code, qr_payload] in _pending_exports[batch_id]
         Svc-->>Admin: 201 Created (count, batch_id, export_url)
     end
 
-    Note over Admin,RAM: Packaging Manifest Download
+    Note over Admin,DB: Packaging Manifest Download (Multi-worker & Drop-resilient)
     Admin->>API: 2. GET /api/v1/admin/batches/{id}/codes/export
-    API->>Svc: export_codes_csv(batch_id)
-    alt Staged entry exists in _pending_exports
-        Svc->>RAM: _pending_exports.pop(batch_id)
-        Note over Svc,RAM: Plaintext codes immediately purged from memory!
+    API->>Svc: consume_batch_export_encrypted(batch_id, admin_id)
+    Svc->>DB: SELECT * FROM batch_exports WHERE batch_id = :id FOR UPDATE
+    alt Manifest finalized or download_count >= 3 or expired
+        Svc-->>Admin: 400 Bad Request ("Manifest unavailable or purged")
+    else Download permitted
+        Svc->>DB: UPDATE batch_exports SET download_count += 1, last_downloaded_at = now
+        Svc->>DB: INSERT audit_logs (action='EXPORT_CODES_MANIFEST', attempt=count)
+        Svc->>Enc: decrypt_manifest(encrypted_payload, nonce)
+        alt download_count >= 3
+            Svc->>DB: UPDATE batch_exports SET is_finalized=true, encrypted_payload=b''
+        end
+        Svc->>DB: COMMIT TRANSACTION
         Svc-->>Admin: 200 OK (text/csv streaming manifest)
-    else Entry already purged or not staged
-        Svc-->>Admin: 400 Bad Request ("Manifest already exported or not found")
     end
 ```

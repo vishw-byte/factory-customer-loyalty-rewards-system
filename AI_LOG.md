@@ -218,3 +218,26 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - 25/25 Phase 5 tests passed in 6.11s.
   - Full backend test suite: **116/116 tests passed in 28.53s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-10: Phase 5 — Focused Post-Implementation Security & Concurrency Audit
+- **Date & Timestamp:** 2026-11-21T23:45:00+05:30
+- **Interaction Phase:** Post-Phase 5 Security & Concurrency Audit
+- **User Request / Prompt Context:** Conduct a critical audit across four dimensions: (1) In-memory export reliability under multi-worker Uvicorn, server restarts, and interrupted downloads; (2) PostgreSQL row locking, transaction boundaries, and honest verification without claiming SQLite tests verify PostgreSQL; (3) Code status consistency between ACTIVE, UNCLAIMED, CLAIMED, REDEEMED, and REVOKED; (4) Export security, admin RBAC, export ownership, and audit trails.
+- **Genuine Vulnerabilities & Flaws Identified During Audit:**
+  1. *In-Memory Export Fragility under Multi-Worker Architecture:* The initial Phase 5 design relied on `_pending_exports: Dict[UUID, ...]` in process memory. In a multi-worker deployment (e.g. Uvicorn `--workers 4`), if worker 1 generates codes and worker 2 receives the export request, worker 2 cannot access worker 1's memory space and returns HTTP 400. Furthermore, a server restart between generation and printing permanently destroyed the plaintext manifest, requiring manual database cleanup.
+  2. *Interrupted Download Data Destruction:* The initial implementation popped the export on the very first read (`.pop(batch_id)`). If a network drop or browser disconnection interrupted file streaming, the codes were wiped from memory before reaching the printer, rendering the manufacturing batch unusable.
+  3. *Absence of Database Check Constraint on Batch Capacity:* While `code_service.py` checked remaining capacity in application logic, `batches` lacked an engine-level check constraint `generated_count <= quantity`.
+  4. *Missing Export Audit Trail:* While code generation logged an audit event, downloading the plaintext export manifest did not record an immutable `AuditLog` entry.
+  5. *Status Discrepancies:* Vernacular documentation and frontend wireframes referred to "Unclaimed" and "Claimed", while database schema enforced `ACTIVE` and `REDEEMED`.
+  6. *PostgreSQL Testing Reality:* The local development environment has neither `psql` nor `docker` installed. SQLite was used for testing. It is a critical engineering misrepresentation to claim SQLite tests verify PostgreSQL pessimistic row locking (`SELECT ... FOR UPDATE`), since SQLite implements database-level locking rather than row-level MVCC.
+- **Corrections & Hardening Implemented:**
+  1. *Ephemeral Encrypted Manifest Architecture (`BatchExport`):* Created `BatchExport` table and Alembic migration `005_add_batch_exports_and_check_constraint`. Packaging manifest CSV is encrypted using **AES-256-GCM** with a 256-bit key derived from `CODE_HMAC_SECRET_KEY` and stored in the database. Any worker process can decrypt on-the-fly. Plaintext codes are never stored on disk or DB.
+  2. *Bounded Download Retries (Interrupted Download Recovery):* Allowed up to `max_downloads = 3` attempts within a 24-hour TTL (`expires_at`), protecting against dropped connections. Added explicit `POST /finalize` to purge ciphertext immediately upon confirmed save.
+  3. *PostgreSQL Engine-Level Check Constraint:* Added `CheckConstraint("generated_count <= quantity", name="check_batch_generated_count_le_quantity")` in both SQLAlchemy model and Alembic migration 005.
+  4. *Export Audit Logging & Admin Ownership:* Every export download records an `AuditLog` entry (`EXPORT_CODES_MANIFEST`) with attempt count and IP address.
+  5. *Transparent Status Alias Normalization:* Updated `/api/v1/admin/codes` endpoint to accept `UNCLAIMED` (maps to `ACTIVE`) and `CLAIMED` (maps to `REDEEMED`) without polluting the database with redundant duplicate enum values.
+- **Verified Outcome:**
+  - 30/30 Phase 5 tests passed in 8.10s.
+  - Complete backend test suite: **121/121 tests passed in 30.51s (0 failures, 0 errors)**.
