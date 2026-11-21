@@ -1,6 +1,6 @@
 """Application configuration loaded from environment variables."""
 
-from typing import List, Union
+from typing import List, Optional, Union
 from pydantic import AnyHttpUrl, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -48,6 +48,11 @@ class Settings(BaseSettings):
 
     # Analytics Parameter
     POINT_ESTIMATED_VALUE_USD: float = 0.10
+
+    # Admin Bootstrap (optional environment defaults)
+    FIRST_SUPERADMIN_EMAIL: Optional[str] = None
+    FIRST_SUPERADMIN_PASSWORD: Optional[str] = None
+    FIRST_SUPERADMIN_NAME: Optional[str] = None
 
 
 settings = Settings()
