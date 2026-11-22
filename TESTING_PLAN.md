@@ -203,6 +203,41 @@ The Phase 6 test suite (`backend/tests/customer/`) comprises 20 automated integr
 | **TC-WALLET-03** | `test_wallet.py::test_wallet_financial_invariant_reconciliation` | Invariant | Asserts mathematical financial invariant: $\text{wallet.balance} \equiv \sum \text{wallet\_transactions.amount}$. |
 | **TC-WALLET-04** | `test_wallet.py::test_reconcile_wallet_ledger_audit_function` | Financial Audit | Dedicated audit reconciliation function verifies ledger parity and detects invariant violations. |
 | **TC-WALLET-05** | `test_wallet.py::test_wallet_rbac_unauthenticated_and_admin` | RBAC | Anonymous access returns HTTP 401; admin access returns HTTP 403. |
+
+### 3.1.5 Phase 7: Rewards Catalog & Customer Redemptions Automated Tests
+
+| Test ID | Test Path & Name | Category | Scope & Invariants Verified |
+| :--- | :--- | :--- | :--- |
+| **TC-REWARD-01** | `test_admin_rewards_api.py::test_admin_create_reward_success` | Admin Catalog | Admin creates active reward with valid name, points_required > 0, stock >= 0. Persists to DB. |
+| **TC-REWARD-02** | `test_admin_rewards_api.py::test_admin_create_reward_validation_errors` | Validation | Rejects blank name, zero points, negative points, and negative stock (HTTP 400/422). |
+| **TC-REWARD-03** | `test_admin_rewards_api.py::test_admin_list_rewards_pagination_and_search` | Admin Catalog | Lists rewards with pagination (`page`, `page_size`) and case-insensitive keyword search. |
+| **TC-REWARD-04** | `test_admin_rewards_api.py::test_admin_list_rewards_status_filter` | Admin Catalog | Filters rewards by status (`ACTIVE`, `INACTIVE`). |
+| **TC-REWARD-05** | `test_admin_rewards_api.py::test_admin_get_reward_by_id` | Admin Catalog | Retrieves full metadata for specific reward ID. |
+| **TC-REWARD-06** | `test_admin_rewards_api.py::test_admin_get_reward_not_found` | Error Handling | Non-existent UUID returns HTTP 404 Not Found. |
+| **TC-REWARD-07** | `test_admin_rewards_api.py::test_admin_update_reward_success` | Admin Catalog | Admin updates name, points_required, and stock quantity. |
+| **TC-REWARD-08** | `test_admin_rewards_api.py::test_admin_update_reward_invalid_data` | Validation | Updating with negative points or empty name rejected with HTTP 400/422. |
+| **TC-REWARD-09** | `test_admin_rewards_api.py::test_admin_update_reward_status_toggle` | Admin Catalog | Toggles status between ACTIVE and INACTIVE cleanly. |
+| **TC-REWARD-10** | `test_admin_rewards_api.py::test_admin_delete_reward_success_when_no_redemptions` | Admin Catalog | Deletes reward cleanly if 0 redemptions have been made. |
+| **TC-REWARD-11** | `test_admin_rewards_api.py::test_admin_delete_reward_fails_when_redemptions_exist` | Defense Rule | Unsafe deletion blocked (HTTP 400) if redemptions exist in history. |
+| **TC-REWARD-12** | `test_admin_rewards_api.py::test_admin_endpoints_reject_unauthenticated_and_customers` | RBAC | Anonymous access returns 401; Customer access returns 403. |
+| **TC-REWARD-13** | `test_customer_rewards_api.py::test_customer_list_rewards_shows_only_active` | Customer Catalog | Customer catalog lists ONLY ACTIVE rewards; INACTIVE rewards strictly excluded. |
+| **TC-REWARD-14** | `test_customer_rewards_api.py::test_customer_list_rewards_pagination` | Customer Catalog | Customer pagination (`page`, `page_size`, `total`, `pages`) works correctly. |
+| **TC-REWARD-15** | `test_customer_rewards_api.py::test_customer_list_rewards_search` | Customer Catalog | Keyword search filters active rewards by name. |
+| **TC-REWARD-16** | `test_customer_rewards_api.py::test_customer_get_active_reward_success` | Customer Catalog | Customer retrieves active reward details. |
+| **TC-REWARD-17** | `test_customer_rewards_api.py::test_customer_get_inactive_reward_returns_404` | Security | Inactive rewards return HTTP 404 to customers (no visibility of disabled items). |
+| **TC-REWARD-18** | `test_customer_rewards_api.py::test_customer_get_nonexistent_reward_returns_404` | Error Handling | Non-existent reward ID returns HTTP 404. |
+| **TC-REWARD-19** | `test_customer_rewards_api.py::test_customer_endpoints_unauthenticated_rejected` | Auth | Unauthenticated requests to customer catalog return HTTP 401. |
+| **TC-REWARD-20** | `test_customer_rewards_api.py::test_customer_catalog_does_not_expose_sensitive_internal_fields` | Data Privacy | Omits internal admin fields, cost prices, and notes from customer view. |
+| **TC-REWARD-21** | `test_redemptions_api.py::test_redemption_success_flow` | Financial Integrity | Successful redemption atomically debits wallet, creates DEBIT ledger record, decrements stock, creates Redemption record. |
+| **TC-REWARD-22** | `test_redemptions_api.py::test_redemption_insufficient_balance_rejected` | Financial Invariant | Rejects redemption if wallet balance < points_required (HTTP 400). State unchanged. |
+| **TC-REWARD-23** | `test_redemptions_api.py::test_redemption_out_of_stock_rejected` | Concurrency | Rejects redemption if reward stock == 0 (HTTP 400). |
+| **TC-REWARD-24** | `test_redemptions_api.py::test_redemption_inactive_reward_rejected` | Catalog Rule | Rejects redemption if reward is inactive (HTTP 400). |
+| **TC-REWARD-25** | `test_redemptions_api.py::test_redemption_nonexistent_reward_returns_404` | Error Handling | Non-existent reward returns HTTP 404. |
+| **TC-REWARD-26** | `test_redemptions_api.py::test_redemption_financial_integrity_ledger_reconciliation` | Financial Audit | Mathematical invariant $\text{wallet.balance} \equiv \sum \text{amount}$ holds after multiple credits and debits via `reconcile_wallet_ledger`. |
+| **TC-REWARD-27** | `test_redemptions_api.py::test_redemption_idempotency_same_key_same_request_replays` | Idempotency | Replaying same Idempotency-Key returns original receipt (HTTP 200) without double debit. |
+| **TC-REWARD-28** | `test_redemptions_api.py::test_redemption_idempotency_same_key_different_request_conflict` | Idempotency | Reusing same Idempotency-Key for a different reward returns HTTP 409 Conflict. |
+| **TC-REWARD-29** | `test_redemptions_api.py::test_redemption_role_restrictions` | RBAC | Admin cannot redeem as customer (HTTP 403); Unauthenticated returns 401. |
+| **TC-REWARD-30** | `test_redemptions_api.py::test_redemption_last_stock_sequential_exhaustion` | Concurrency | When stock=1, Customer A succeeds and stock becomes 0; Customer B is rejected with 400 Out of Stock. Zero overselling. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |

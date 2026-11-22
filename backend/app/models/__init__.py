@@ -10,7 +10,7 @@ from app.models.wallet import (
     TransactionType,
     ReferenceType,
 )
-from app.models.reward import Reward, RewardType
+from app.models.reward import Reward, RewardStatus, RewardType
 from app.models.redemption import Redemption, RedemptionStatus
 from app.models.fraud_log import FraudLog, FraudReason, FraudSeverity
 from app.models.audit_log import AuditLog
@@ -32,6 +32,7 @@ __all__ = [
     "TransactionType",
     "ReferenceType",
     "Reward",
+    "RewardStatus",
     "RewardType",
     "Redemption",
     "RedemptionStatus",

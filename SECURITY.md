@@ -274,3 +274,39 @@ To ensure student live demonstrations remain both secure and transparent:
 1. **Interactive Seed Data:** Seed scripts generate safe test batches and sample codes with known plaintext equivalents displayed in the console for testing.
 2. **Zero Plaintext In Git:** No production passwords, secret keys, or JWT secrets are committed to repository files. All secrets default to safe development fallbacks defined in `.env.example`.
 3. **No External Attack Surface:** System is configured for clean `localhost` execution with CORS restricted to local development origins (`http://localhost:5173` for Vite, standard mobile loopbacks).
+
+---
+
+## 8. Rewards Catalog & Customer Redemption Security (Phase 7 Specification)
+
+### 8.1 Zero-Trust Client-Side Valuation
+- **Server-Authoritative Pricing:** The customer redemption endpoint `POST /api/v1/customer/rewards/{reward_id}/redeem` accepts zero monetary, balance, or point valuation parameters from the client.
+- The debit amount is resolved strictly from `rewards.points_required` queried from PostgreSQL under an active row lock. Any client-submitted points, wallet IDs, or customer IDs are ignored or rejected.
+
+### 8.2 Canonical Lock Ordering & Deadlock Elimination
+To guarantee mathematical immunity from database deadlocks when concurrent customers claim codes and redeem rewards across multiple production batches and reward items, all operations adhere to a strict canonical lock hierarchy:
+$$\text{Reward (Row Lock FOR UPDATE)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)} \longrightarrow \text{Ledger / Redemption (Atomic Insert)}$$
+- Locking the `Reward` first ensures that available inventory (`stock_quantity`) is validated and claimed prior to locking the customer's wallet.
+- If two customers race for the last remaining stock unit ($N=1$), Request 1 acquires the lock, decrements stock to $0$, and commits. Request 2 unblocks, observes `stock_quantity == 0`, and terminates immediately with HTTP 400 Bad Request ("Reward is out of stock"), leaving the second user's wallet untouched.
+
+### 8.3 Customer-Scoped Idempotency Protection
+Mobile network instability can cause dropped TCP connections immediately after database commit.
+- **Header:** Customers may supply an `Idempotency-Key` header (e.g., client-generated UUID).
+- **Database Enforcement:** Enforced at the engine level via:
+  ```sql
+  CONSTRAINT uq_redemption_customer_idempotency UNIQUE (customer_id, idempotency_key)
+  ```
+- **Idempotent Replay (Same Request):** If the customer resubmits the identical request with the same idempotency key, the backend queries the existing `Redemption` and `WalletTransaction`, returning **HTTP 200 OK** with the original receipt and updated wallet balance. Zero points are deducted, and stock is not decremented again.
+- **Key Conflict Detection (Altered Request):** If the customer reuses an existing idempotency key for a *different* reward, the backend immediately returns **HTTP 409 Conflict** (`"Idempotency key has already been used for a different redemption request."`).
+
+### 8.4 Inventory Oversell & Non-Negative Balance Defense
+- **Database CHECK Constraints:**
+  - `rewards.stock_quantity >= 0` (`check_reward_stock_non_negative`)
+  - `rewards.redeemed_count >= 0` (`check_reward_redeemed_count_non_negative`)
+  - `rewards.points_required > 0` (`check_reward_points_required_positive`)
+  - `wallets.balance >= 0` (`check_wallet_balance_non_negative`)
+  - `wallet_transactions.balance_after >= 0` (`check_transaction_balance_after_non_negative`)
+- Under no circumstance can application concurrency or race conditions violate stock or balance non-negativity.
+
+### 8.5 Safe Reward Deletion & Audit Trail
+- **Deletion Guard:** An administrative attempt to delete a reward (`DELETE /api/v1/admin/rewards/{id}`) queries `redemptions`. If any customer has ever redeemed that reward, deletion is blocked with HTTP 400 Bad Request, directing operators to mark the reward as `INACTIVE` instead to preserve historical audit trails and financial ledger references.

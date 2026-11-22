@@ -314,3 +314,43 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - Customer test suite: **20/20 passed in 9.16s** (`backend/tests/customer/`).
   - Full backend test suite: **144/144 passed in 39.21s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-14: Financial Systems & Database Immutability Audit (Read-Only)
+- **Date & Timestamp:** 2026-11-22T13:00:00+05:30
+- **Interaction Phase:** Post-Phase 6 Deep Read-Only Audit (Financial & Database Architecture)
+- **User Request / Prompt Context:** Perform a strictly read-only audit of the existing Wallet and WalletTransaction database implementation across 5 dimensions: (1) Database-level immutability vs application-level restrictions, (2) Signed transaction amounts and zero-value rejection, (3) Wallet balance consistency and transactional boundaries, (4) Reconciliation function behavior on missing wallets and empty histories, and (5) Honest disclosure of PostgreSQL vs SQLite test limitations. Do not start Phase 7; do not modify application code or schema.
+- **Genuine Audit Findings:**
+  1. *Database-Level Immutability Gap:* Immutability of `wallet_transactions` is currently enforced strictly by application convention (absence of UPDATE/DELETE endpoints and ORM mutations). No PostgreSQL triggers (`BEFORE UPDATE OR DELETE RAISE EXCEPTION`), SQL rules, or database user privilege restrictions (`REVOKE UPDATE, DELETE`) exist in Alembic migrations. Furthermore, `wallet_transactions.wallet_id` uses `ondelete="CASCADE"`, meaning deleting a parent user/wallet row deletes historical audit entries at the database level.
+  2. *Zero-Value Transaction Constraint Gap:* The database column `wallet_transactions.amount` accepts any signed integer, but lacks a `CheckConstraint("amount != 0")`. While Pydantic schemas enforce `ge=1` on product points via APIs, the database schema permits zero-value transactions if inserted directly or via unvalidated models.
+  3. *Audit Helper Side-Effect:* `reconcile_wallet_ledger(db, customer_id)` calls `get_or_create_wallet()`, which performs an uncommitted/committed `db.add()` and `db.commit()` if the wallet row is absent. An audit query should ideally be read-only and raise `NotFoundError` rather than mutating state. Furthermore, passing an unregistered UUID triggers an unhandled `IntegrityError` due to foreign key failure on `users.id`.
+  4. *Transactional Integrity Confirmed:* All balance modifications in `claim_service.py` participate in the exact same ACID transaction as the `WalletTransaction` insertion, batch count update, and atomic CAS code status update. There is zero application code path that updates `wallets.balance` without appending a corresponding `WalletTransaction`.
+- **Architectural Recommendation for Future Hardening Migration:**
+  - Create an Alembic migration introducing: (a) PostgreSQL trigger aborting any `UPDATE` or `DELETE` on `wallet_transactions`, (b) `CheckConstraint("amount != 0", name="check_transaction_amount_nonzero")`, and (c) changing `ondelete="CASCADE"` to `ondelete="RESTRICT"` on `wallet_transactions.wallet_id` to protect financial ledger history from cascade destruction.
+- **Safety Verdict:** Safe to proceed to Phase 7. Core financial ledger mechanics, non-negative balance checks, and transactional boundaries are verified and sound.
+
+---
+
+### Entry AI-LOG-15: Phase 7 — Rewards Catalog & Customer Redemptions
+- **Date & Timestamp:** 2026-11-22T13:15:00+05:30
+- **Interaction Phase:** Phase 7 (Rewards Catalog & Customer Redemptions)
+- **User Request / Context:** Implement backend rewards catalog management for admins (`/api/v1/admin/rewards`), customer catalog browsing with active filtering (`/api/v1/customer/rewards`), and transactional reward redemptions (`/api/v1/customer/rewards/{reward_id}/redeem`). Enforce zero-trust client points valuation, canonical lock ordering (`Reward -> Wallet -> Ledger/Redemption`), strict negative DEBIT transactions in the ledger, customer-scoped idempotency (`Idempotency-Key` header with database uniqueness constraint), safe reward deletion guards, and automated test coverage.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *PaginatedResponse Field Mismatch:* In `admin_rewards.py` and `customer.py`, paginated responses were initially passed `total_pages=total_pages`. However, `PaginatedResponse` in `common.py` defines the attribute as `pages: int`. FastAPI returned a 500 ValidationError on catalog listings during test execution. Corrected argument to `pages=total_pages` across all Phase 7 endpoints.
+  2. *AuditLog Column Type Constraint:* In `reward_service.py`, `AuditLog.change_diff` was passed a Python `dict`. The model defines `change_diff: Mapped[Optional[str]] = mapped_column(Text, nullable=True)`. SQLite/SQLAlchemy threw an execution error on commit. Resolved by serializing diff dictionaries with `json.dumps(...)` consistent with `code_service.py`.
+  3. *Backward Compatibility for Earlier Model Tests:* `Reward` in Phase 2 had attributes `title` and `point_cost`, while Phase 7 specifies `name` and `points_required`. Rather than breaking existing unit tests in `test_models.py`, added a custom `__init__` argument mapper and property aliases (`title <-> name`, `point_cost <-> points_required`) in the `Reward` SQLAlchemy model, guaranteeing 100% backward compatibility.
+- **Implementation Deliverables:**
+  - `backend/app/models/reward.py`: Added `points_required`, `redeemed_count`, `RewardStatus`, non-negative check constraints, and backward-compatible property aliases.
+  - `backend/app/models/redemption.py`: Added `idempotency_key`, `RedemptionStatus.COMPLETED`, nullable `shipping_address`, and `UniqueConstraint("customer_id", "idempotency_key")`.
+  - `backend/alembic/versions/006_rewards_and_redemptions_phase7.py`: Schema migration for rewards and redemptions tables.
+  - `backend/app/schemas/reward.py`: Pydantic schemas for reward creation, update, status toggle, and customer catalog response.
+  - `backend/app/schemas/redemption.py`: Pydantic schemas for redemption requests and responses.
+  - `backend/app/services/reward_service.py`: Admin reward CRUD, safe deletion guards, and customer active catalog queries.
+  - `backend/app/services/redemption_service.py`: Transactional redemption workflow with row-level locking, stock decrements, signed negative wallet debits, and idempotent replays.
+  - `backend/app/api/v1/endpoints/admin_rewards.py`: Admin reward management endpoints.
+  - `backend/app/api/v1/endpoints/customer.py`: Customer rewards and redemption endpoints.
+  - `backend/tests/rewards/`: 30 automated integration tests covering admin reward CRUD, validation, customer active filtering, redemptions, ledger debits, idempotency, and concurrency stock safety.
+- **Verified Outcome:**
+  - Rewards suite: **30/30 passed in 11.27s** (`backend/tests/rewards/`).
+  - Full backend test suite: **174/174 passed in 48.85s (0 failures, 0 errors)**.

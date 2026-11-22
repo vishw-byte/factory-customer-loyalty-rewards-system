@@ -292,6 +292,11 @@ erDiagram
    - Coarse `SELECT ... FOR UPDATE` locks on `Batch` are avoided via atomic increment `UPDATE batches SET claimed_count = claimed_count + 1 WHERE id = :id`.
 5. **Customer-Scoped Claim Idempotency:**
    - Network interruptions during mobile scanning can drop HTTP responses after successful commit. If the same customer retries claiming their own previously redeemed code, the system replays the original claim receipt with **HTTP 200 OK** without altering wallet balances or logging false fraud alerts. Unauthorized third-party redemption attempts are rejected with **HTTP 409 Conflict** and recorded in `fraud_logs`.
+6. **Rewards & Redemptions Financial Transaction Pipeline (Phase 7):**
+   - **Canonical Lock Sequence:** `Reward (FOR UPDATE)` $\longrightarrow$ `Wallet (FOR UPDATE)` $\longrightarrow$ `Redemption & WalletTransaction (Insert)`.
+   - **Strict Negative Debit Ledger Records:** Points debited for redemptions create an immutable `WalletTransaction` with `amount = -reward.points_required` ($<0$) and `transaction_type = 'DEBIT'`.
+   - **Inventory Integrity:** `rewards.stock_quantity >= 0` check constraint and pessimistic locking prevent inventory overselling.
+   - **Customer-Scoped Idempotency:** `UNIQUE(customer_id, idempotency_key)` on `redemptions` allows seamless network retry recovery without double points debits.
 
 ---
 

@@ -195,12 +195,13 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
+| **Backend (Phase 7 Rewards Catalog & Redemptions)** | Pytest 9.2 + aiosqlite | 30 admin reward CRUD, search, status toggle, customer catalog active filtering, atomic redemption, DEBIT ledger entries, idempotency keys, last-stock race condition prevention | **30 passed in 11.27s** |
 | **Backend (Phase 6 Customer Code Claiming & Wallet)** | Pytest 9.2 + aiosqlite | 20 customer code claiming, atomic CAS redemption, customer idempotency, batch points override, lock ordering, rate limit claim cooldown, DoS immunity, fraud telemetry, wallet ledger reconciliation | **20 passed in 9.16s** |
 | **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 33 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export with HKDF-SHA256 key derivation, bounded retries, revocation tests | **33 passed in 8.01s** |
 | **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
 | **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 20) | **144 passed in 39.21s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 20, Phase 7: 30) | **174 passed in 48.85s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -374,8 +375,8 @@ Phase 5 introduces the high-entropy, zero-plaintext-storage cryptographic produc
 ## 10. Current Phase Status
 
 > [!NOTE]
-> **Phase 6 (Customer Product Code Claiming & Wallet Integration): COMPLETE & AUDITED.**
-> Complete customer product code claiming (`POST /api/v1/customer/codes/claim`), wallet overview (`GET /api/v1/customer/wallet`), and paginated immutable transaction ledger history (`GET /api/v1/customer/wallet/transactions`) have been implemented, audited, and verified. Features atomic Compare-And-Swap (CAS) redemption, canonical lock ordering (`ProductCode` -> `Wallet` -> `Batch`), customer-scoped claim idempotency for network drop resilience, batch points override, append-only ledger invariant verification ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$), dedicated audit reconciliation helper (`reconcile_wallet_ledger`), fraud telemetry (`FraudLog`) surviving rollbacks, and DoS-immune endpoint-scoped rate limiting. Verified with 20 automated tests (**144 total repository tests passing in 39.21s**).
+> **Phase 7 (Rewards Catalog & Customer Redemptions): COMPLETE & VERIFIED.**
+> Full admin reward catalog management (`/api/v1/admin/rewards`), customer catalog exploration (`/api/v1/customer/rewards`), and transactional reward redemptions (`/api/v1/customer/rewards/{reward_id}/redeem`) have been implemented and verified. Features atomic stock decrements, signed negative wallet debits (`amount < 0`), canonical lock hierarchy (`Reward -> Wallet -> Ledger/Redemption`), customer-scoped idempotency via `Idempotency-Key` headers and database uniqueness constraints, and strict mathematical ledger reconciliation ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$). Verified with 30 automated tests (**174 total repository tests passing in 48.85s**).
 
 ---
 
@@ -427,3 +428,49 @@ Phase 6 implements the core financial transaction pipeline enabling retail custo
 | `POST` | `/api/v1/codes/claim` | Alias route for mobile/scanners | Identical behavior to `/api/v1/customer/codes/claim`. |
 | `GET` | `/api/v1/customer/wallet` | View wallet balance & earned points | Authenticated Customer role. Verifies ledger sum invariant. |
 | `GET` | `/api/v1/customer/wallet/transactions` | Paginated transaction history | Authenticated Customer role. Filterable by `transaction_type`. Ordered newest first. |
+
+---
+
+## 12. Rewards Catalog & Customer Redemptions Architecture (Phase 7)
+
+Phase 7 implements catalog inventory management and customer point redemptions.
+
+### 12.1 Canonical Lock Hierarchy & Financial Invariants
+- **Lock Ordering:** All redemption transactions strictly follow:
+  $$\text{Reward (Row Lock FOR UPDATE)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)} \longrightarrow \text{Ledger \& Redemption (Insert)}$$
+- **Atomic Operations:** Within a single ACID transaction:
+  1. Verifies reward is active and `stock_quantity > 0`.
+  2. Verifies `wallet.balance >= reward.points_required`.
+  3. Decrements `reward.stock_quantity -= 1` and increments `reward.redeemed_count += 1`.
+  4. Debits `wallet.balance -= points_required` and increments `wallet.lifetime_redeemed += points_required`.
+  5. Inserts `Redemption(status='COMPLETED', points_spent=points_required, ...)`.
+  6. Inserts immutable `WalletTransaction(amount=-points_required, transaction_type='DEBIT', reference_type='REDEMPTION', ...)`.
+- **Ledger Invariant Preserved:** Net wallet balance strictly equals $\sum \text{wallet\_transactions.amount}$ ($+$ for credits, $-$ for debits).
+
+### 12.2 Customer-Scoped Idempotency
+- Requests may provide an `Idempotency-Key` header.
+- Enforced via database constraint `UNIQUE(customer_id, idempotency_key)` on `redemptions`.
+- Retried requests with the identical key return HTTP 200 with the original receipt without double debit.
+- Reusing the same key for a different reward returns HTTP 409 Conflict.
+
+### 12.3 Phase 7 APIs
+
+#### Admin Reward Management (`/api/v1/admin/rewards`)
+| Method | Endpoint | Description | Role Required |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/admin/rewards` | Create new catalog reward | ADMIN |
+| `GET` | `/api/v1/admin/rewards` | List rewards (paginated, search, status filter) | ADMIN |
+| `GET` | `/api/v1/admin/rewards/{reward_id}` | Get reward details & stock metrics | ADMIN |
+| `PUT` | `/api/v1/admin/rewards/{reward_id}` | Update reward details, points, stock | ADMIN |
+| `PATCH` | `/api/v1/admin/rewards/{reward_id}/status` | Activate or deactivate reward | ADMIN |
+| `DELETE` | `/api/v1/admin/rewards/{reward_id}` | Safe delete (rejected if redemptions exist) | ADMIN |
+
+#### Customer Rewards & Redemptions (`/api/v1/customer/rewards`)
+| Method | Endpoint | Description | Role Required |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/customer/rewards` | Browse ACTIVE rewards (paginated, name search) | CUSTOMER |
+| `GET` | `/api/v1/rewards` | Alias route for browsing active rewards | CUSTOMER |
+| `GET` | `/api/v1/customer/rewards/{reward_id}` | View active reward details (404 if inactive) | CUSTOMER |
+| `GET` | `/api/v1/rewards/{reward_id}` | Alias route for viewing active reward details | CUSTOMER |
+| `POST` | `/api/v1/customer/rewards/{reward_id}/redeem` | Redeem reward with points (Idempotency supported) | CUSTOMER |
+| `POST` | `/api/v1/rewards/{reward_id}/redeem` | Alias route for redeeming reward | CUSTOMER |

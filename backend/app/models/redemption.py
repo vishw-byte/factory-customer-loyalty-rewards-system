@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -23,10 +24,12 @@ if TYPE_CHECKING:
 
 
 class RedemptionStatus(str, Enum):
+    COMPLETED = "COMPLETED"
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     SHIPPED = "SHIPPED"
     DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
     REJECTED = "REJECTED"
 
 
@@ -34,6 +37,7 @@ class Redemption(Base):
     __tablename__ = "redemptions"
     __table_args__ = (
         CheckConstraint("points_spent > 0", name="check_redemption_points_spent_positive"),
+        UniqueConstraint("customer_id", "idempotency_key", name="uq_redemption_customer_idempotency"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -48,13 +52,16 @@ class Redemption(Base):
     points_spent: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[RedemptionStatus] = mapped_column(
         SQLEnum(RedemptionStatus, native_enum=False),
-        default=RedemptionStatus.PENDING,
+        default=RedemptionStatus.COMPLETED,
         nullable=False,
         index=True,
     )
-    shipping_address: Mapped[str] = mapped_column(Text, nullable=False)
+    shipping_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tracking_number: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
