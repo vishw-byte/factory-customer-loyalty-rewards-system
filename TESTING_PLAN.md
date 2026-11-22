@@ -380,5 +380,6 @@ The admin test suite runs under **Vitest 2.1+** and **React Testing Library** wi
 | **Code Explorer & Revocation** | `src/test/codes.test.tsx` | Code explorer table, serial number search, batch filtering, and code revocation modal with security warnings. | **1 passed** |
 | **Rewards Catalog** | `src/test/rewards.test.tsx` | Reward catalog items rendering, stock metrics, points required display, and status toggling. | **1 passed** |
 | **Redemptions & Fulfillment** | `src/test/redemptions.test.tsx` | Pending order rendering, shipment tracking number requirement enforcement, and rejection reason with atomic refund warning. | **2 passed** |
-| **Audit Logs & Security** | `src/test/audit_logs.test.tsx` | Security architecture and database audit status verification. | **1 passed** |
-| **Total Admin Suite** | `frontend_admin/src/test/` | **13 tests passing, 0 TypeScript errors (`tsc --noEmit`), production build passing (`vite build`)** | **13 passed** |
+| **Observed Customers** | `src/test/customers.test.tsx` | Observed customers header, data minimization disclaimer, and aggregated orders/points calculation from redemptions. | **1 passed** |
+| **Security & Integrity Docs** | `src/test/audit_logs.test.tsx` | Security architecture and database integrity specifications verification. | **1 passed** |
+| **Total Admin Suite** | `frontend_admin/src/test/` | **14 tests passing across 9 suites, 0 TypeScript errors (`tsc --noEmit`), production build passing (`vite build`)** | **14 passed** |

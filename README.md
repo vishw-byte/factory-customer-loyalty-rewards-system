@@ -648,22 +648,22 @@ flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api/v1
 
 ---
 
-## 15. Admin Web Dashboard (Phase 10 Complete)
+## 15. Admin Web Dashboard (Phase 10 & 10.1 Hardening Complete)
 
 The **Admin Web Dashboard** (`frontend_admin`) is built using **React 18**, **Vite 5**, **TypeScript**, and **Tailwind CSS**, designed for factory administrators to manage the complete customer loyalty rewards lifecycle.
 
 ### 15.1 Core Architecture & Modules
-- **Authentication & RBAC:** Session persistence on mount via `GET /api/v1/auth/me`. Protected route guards enforcing `ADMIN` role access exclusively. Unauthenticated or unauthorized visitors are cleanly redirected.
+- **Authentication & RBAC:** Session persistence on mount via `GET /api/v1/auth/me`. Protected route guards enforcing `ADMIN` role access exclusively. Unauthenticated or unauthorized visitors are cleanly redirected. Client tokens are managed with 15-minute access token lifespan, single-use refresh rotation, clean session wiping on logout, and zero token logging.
 - **Resilient API Layer:** Central Axios client with a queued 401 interceptor performing transparent token rotation via `POST /api/v1/auth/refresh` without losing in-flight requests.
-- **Server State & Caching:** Powered by TanStack Query v5 with optimistic invalidations on mutations.
-- **Live Operations Dashboard:** Displays live metrics queried directly from backend endpoints: active products count, scheduled batches, total generated codes, claimed codes, catalog rewards, pending redemptions, and delivered redemptions, alongside a live backend health check pill.
+- **Server State & Caching:** Powered by TanStack Query v5 with automatic cache wiping on logout to prevent cross-session data leakage.
+- **Live Operations Dashboard:** Displays live metrics queried directly from backend endpoints: active products count, scheduled batches, total generated codes, claimed codes, catalog rewards, pending redemptions, and delivered redemptions, alongside a live backend health check pill (`GET /health`).
 - **Product Catalog Management:** Data table with search, active filter, and pagination; modal for creating/editing products with client validation; one-click status toggle.
 - **Manufacturing Batch Lifecycle & Cryptographic Packaging Export:** Scheduling production batches, triggering code generation, monitoring packaging manifest export status (`NOT_REQUESTED`, `GENERATING`, `GENERATED`, `FINALIZED`), downloading encrypted manifest CSVs for packaging scratch-off printing, and finalizing exports to permanently burn the download stream.
 - **Product Code Explorer:** Global code inventory with serial number search, batch filtering, and administrative revocation dialog with destructive confirmation warnings.
 - **Rewards Management:** Full reward catalog table, stock availability metrics, points requirement editing, and active status toggling.
-- **Fulfillment & Order Dispatch:** Order list omitting customer shipping addresses to safeguard PII; detailed order view with full confirmed address; fulfillment status transitions enforcing mandatory courier tracking numbers on `SHIPPED` status and mandatory rejection reasons on `REJECTED` status (with transparent notice of atomic point refunds).
-- **Customer Overview & Privacy Notice:** Real-time aggregated customer statistics from redemptions with architectural transparency regarding PII protection.
-- **Immutable Audit Trail & Security Architecture:** Comprehensive documentation of backend append-only ledgers, keyed HMAC-SHA256 zero-plaintext code verification, and database-level unique constraints.
+- **Fulfillment & Order Dispatch:** Order list omitting customer shipping addresses to safeguard PII; detailed order view with full confirmed address; fulfillment status transitions enforcing courier tracking numbers on `SHIPPED` status and mandatory rejection reasons on `REJECTED` status (with transparent notice of atomic point refunds).
+- **Observed Customers View:** Aggregates customer metrics observed strictly through reward redemptions (`/api/v1/admin/redemptions`) with explicit notice that non-redeeming registered users are not enumerated.
+- **Security & Integrity Documentation:** Architectural reference documenting the backend append-only ledger pattern, keyed HMAC-SHA256 digest storage (preventing frontend plaintext exposure), JWT HS256 signature verification, and the exact scope of database check constraints and partial unique indexes.
 
 ### 15.2 Admin Dashboard Configuration & Execution
 ```bash
@@ -675,10 +675,10 @@ npm install
 # Run TypeScript type check (0 errors)
 npm run lint
 
-# Run Vitest test suite (13/13 tests pass)
+# Run Vitest test suite (14/14 tests pass across 9 test suites)
 npm test
 
-# Build production bundle (0 errors, 399 kB bundle)
+# Build production bundle (0 errors, 402 kB bundle)
 npm run build
 
 # Launch development server

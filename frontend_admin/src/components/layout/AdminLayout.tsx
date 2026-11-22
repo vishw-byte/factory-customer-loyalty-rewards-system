@@ -42,8 +42,8 @@ export const AdminLayout: React.FC = () => {
     { to: '/codes', label: 'Product Codes', icon: QrCode },
     { to: '/rewards', label: 'Rewards Catalog', icon: Gift },
     { to: '/redemptions', label: 'Redemptions & Orders', icon: Truck },
-    { to: '/customers', label: 'Customers', icon: Users },
-    { to: '/audit-logs', label: 'Audit & Fraud Logs', icon: ShieldAlert },
+    { to: '/customers', label: 'Customers (Observed)', icon: Users },
+    { to: '/audit-logs', label: 'Security & Integrity', icon: ShieldAlert },
   ];
 
   return (

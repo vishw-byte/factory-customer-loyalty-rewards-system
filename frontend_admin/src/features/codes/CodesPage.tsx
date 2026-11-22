@@ -22,11 +22,12 @@ export const CodesPage: React.FC = () => {
   const [searchParams] = useSearchParams();
 
   const initialBatchId = searchParams.get('batch_id') || undefined;
+  const initialStatus = searchParams.get('status') || '';
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [serialQuery, setSerialQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [selectedBatchId, setSelectedBatchId] = useState<string | undefined>(
     initialBatchId
   );

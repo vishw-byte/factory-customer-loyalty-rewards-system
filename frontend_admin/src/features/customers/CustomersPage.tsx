@@ -59,10 +59,10 @@ export const CustomersPage: React.FC = () => {
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-bold text-white tracking-tight">
-          Customer Accounts &amp; Activity
+          Observed Customers (Redemption Activity)
         </h2>
         <p className="text-xs text-slate-400 mt-1">
-          Monitor customer activity, rewards engagement, and wallet redemption history
+          Displays active customer profiles observed strictly through reward redemptions. Registered customers who have not placed a redemption are not enumerated.
         </p>
       </div>
 
@@ -70,10 +70,12 @@ export const CustomersPage: React.FC = () => {
       <Card className="border-blue-900/40 bg-blue-950/20 p-4 flex items-start gap-3">
         <Info size={18} className="text-blue-400 shrink-0 mt-0.5" />
         <div className="text-xs text-slate-300 leading-relaxed">
-          <strong className="text-blue-300">Customer Privacy Architecture:</strong> In accordance with
-          data minimization and privacy standards, raw customer credentials and passwords are
-          never exposed to administrative interfaces. Customer profiles below reflect authenticated
-          redemption history derived from the backend order system.
+          <strong className="text-blue-300">Customer Enumeration Limitation &amp; Data Minimization:</strong> The
+          backend does not expose an administrative customer enumeration endpoint (e.g. <code>/api/v1/admin/customers</code>).
+          To respect data minimization and prevent full user enumeration, this page only aggregates customer accounts
+          directly observed through completed or pending reward redemptions (<code>/api/v1/admin/redemptions</code>).
+          Registered customers who have only claimed product codes or who have not initiated any redemptions are not
+          included in this view. No passwords, credentials, phone numbers, or unnecessary personal data are queried or displayed.
         </div>
       </Card>
 
@@ -91,18 +93,18 @@ export const CustomersPage: React.FC = () => {
         <div className="h-64 bg-slate-900 border border-slate-800 rounded-xl animate-pulse" />
       ) : customers.length === 0 ? (
         <Card className="text-center py-12 text-slate-400 text-xs">
-          No customer redemption activity found.
+          No customer redemption activity observed.
         </Card>
       ) : (
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto shadow-sm">
           <table className="w-full text-left text-xs text-slate-200">
             <thead className="bg-slate-950/80 text-slate-400 uppercase font-semibold tracking-wider border-b border-slate-800">
               <tr>
-                <th className="py-3 px-4">Customer Email</th>
-                <th className="py-3 px-4 text-center">Reward Orders</th>
-                <th className="py-3 px-4 text-right">Points Redeemed</th>
+                <th className="py-3 px-4">Observed Customer Email</th>
+                <th className="py-3 px-4 text-center">Observed Orders</th>
+                <th className="py-3 px-4 text-right">Points Redeemed (Observed)</th>
                 <th className="py-3 px-4">Latest Order Status</th>
-                <th className="py-3 px-4 text-right">Last Active</th>
+                <th className="py-3 px-4 text-right">Last Redemption Date</th>
                 <th className="py-3 px-4 text-right">Action</th>
               </tr>
             </thead>

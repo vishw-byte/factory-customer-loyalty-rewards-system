@@ -1,6 +1,21 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { HealthResponse, TokenResponse } from '../types';
 
+/**
+ * AUTHENTICATION SECURITY ARCHITECTURE NOTE:
+ * The backend REST API (/api/v1/auth/login, /api/v1/auth/refresh) implements RFC 6750
+ * Bearer JWT authentication and does not support cookie-based sessions (HttpOnly, Secure, SameSite).
+ *
+ * Client-Side Hardening & Safeguards:
+ * 1. Access tokens are short-lived (15 minutes expiry enforced by backend).
+ * 2. Refresh tokens are single-use and rotated on every /auth/refresh call.
+ * 3. Concurrency Lock: A mutex queue prevents race conditions on concurrent 401s, ensuring
+ *    only one refresh request is dispatched and all concurrent requests are replayed with the new token.
+ * 4. Token Privacy: Tokens are NEVER logged to console, error handlers, or telemetry.
+ * 5. Clean Session Invalidation: On explicit logout or refresh failure, all tokens are
+ *    purged from localStorage immediately and client session state is reset.
+ */
+
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
 

@@ -120,7 +120,7 @@ export const DashboardPage: React.FC = () => {
       loading: loadingClaimed,
       icon: CheckCircle2,
       color: 'text-purple-400 bg-purple-500/10 border-purple-500/20',
-      to: '/codes',
+      to: '/codes?status=REDEEMED',
     },
     {
       title: 'Available Rewards',
@@ -226,8 +226,8 @@ export const DashboardPage: React.FC = () => {
               Zero-Plaintext Code Security
             </h4>
             <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-              Product codes are keyed with HMAC-SHA256 digests. Plaintext codes are purged
-              after encrypted packaging export generation.
+              Codes are stored strictly as HMAC-SHA256 digests. The administrative client
+              never receives or stores plaintext codes.
             </p>
           </div>
         </Card>
@@ -238,11 +238,11 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div>
             <h4 className="text-sm font-semibold text-emerald-400">
-              Append-Only Financial Ledger
+              Append-Only Ledger &amp; Invariants
             </h4>
             <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
-              Customer wallets follow immutable append-only ledger transactions. Balance
-              equals mathematical sum of ledger entries.
+              Wallets follow application append-only records. PostgreSQL partial unique
+              index enforces single-refund uniqueness per redemption.
             </p>
           </div>
         </Card>
@@ -253,7 +253,7 @@ export const DashboardPage: React.FC = () => {
           </div>
           <div>
             <h4 className="text-sm font-semibold text-slate-200">
-              API Environment
+              Live Runtime Health (Live /health)
             </h4>
             <p className="text-xs text-slate-400 mt-1 font-mono">
               Status: <span className="text-emerald-400">{health?.status || 'Active'}</span>

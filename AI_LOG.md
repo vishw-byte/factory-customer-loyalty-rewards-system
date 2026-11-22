@@ -486,3 +486,33 @@ This document maintains a transparent, chronologically ordered record of signifi
   - TypeScript Typecheck & Lint: **`tsc --noEmit` passed with 0 errors**.
   - Production Build: **`vite build` built in 3.66s (0 errors, 399.59 kB bundle)**.
   - Backend Regression: **Pytest passed 198/198 tests in 64.53s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-20: Phase 10.1 — Admin Dashboard Security & Correctness Hardening
+- **Date & Timestamp:** 2026-11-22T23:56:00+05:30
+- **Interaction Phase:** Phase 10.1 (Security & Correctness Hardening)
+- **User Request / Context:** Perform targeted security hardening and API contract correctness review on the admin frontend:
+  1. Inspect authentication security and token storage; verify if backend supports HttpOnly cookies (verified unsupported; backend returns Bearer JWT tokens in JSON payloads); document client safeguards, prevent token logging, and enforce complete session clearing on logout.
+  2. Customers page accuracy: rename and clarify that customer records are observed strictly through redemption activity (`/admin/redemptions`) and that non-redeeming registered customers are not enumerated due to absence of a public admin customer list route.
+  3. Audit log accuracy: re-label page as "Security & Integrity Documentation"; remove claims of live audit log streaming; clarify that application-level append-only design does not constitute database-level immutability (which requires database engine triggers or permissions).
+  4. Security terminology corrections: correct references to HS256 (it is a JWT signing algorithm, not an encryption algorithm), clarify that the partial unique index enforces refund uniqueness rather than all business invariants, and clarify that HMAC-SHA256 digest storage does not expose plaintext codes to the frontend.
+  5. API contract alignment: verify code status queries (`status=REDEEMED`), batch export status schemas, and dashboard KPI calculations.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *React Query Context Availability in Optional Test Environments:* Injecting `useQueryClient()` into `AuthContext.tsx` caused tests that mount `<AuthProvider>` in isolation without `<QueryClientProvider>` to fail with "No QueryClient set". Resolved by reading `useContext(QueryClientContext)` safely so `queryClient.clear()` is called when the provider is mounted, without throwing when unmounted in unit tests.
+  2. *Status Query Parameter Canonicalization:* The backend `CodeStatus` enum uses `REDEEMED` as its database value while supporting `CLAIMED` as an input query alias. Updated dashboard queries and code explorer filters to use canonical `REDEEMED` and handle search params on page load.
+- **Implementation Deliverables:**
+  - `frontend_admin/src/services/api.ts`: Comprehensive authentication architecture note documenting the lack of HttpOnly cookie support and client-side token rotation safeguards; zero token logging.
+  - `frontend_admin/src/features/auth/AuthContext.tsx`: Safe `queryClient.clear()` invocation on session logout and invalidation.
+  - `frontend_admin/src/features/customers/CustomersPage.tsx`: Renamed to "Observed Customers (Redemption Activity)", with explicit data minimization and enumeration limitation notice.
+  - `frontend_admin/src/features/audit_logs/AuditLogsPage.tsx`: Renamed to "Security & Integrity Documentation", featuring explicit architectural notice on the absence of a public REST endpoint, and detailed breakdown of database-level vs application-level immutability.
+  - `frontend_admin/src/features/dashboard/DashboardPage.tsx`: Corrected security and runtime health cards; updated claimed codes link to `/codes?status=REDEEMED`.
+  - `frontend_admin/src/components/layout/AdminLayout.tsx`: Updated navigation items to "Customers (Observed)" and "Security & Integrity".
+  - `frontend_admin/src/test/customers.test.tsx`: Added automated test suite for observed customer aggregation and disclaimer verification.
+  - `frontend_admin/src/test/audit_logs.test.tsx`: Updated test suite to verify security & integrity documentation text.
+- **Verified Outcome:**
+  - Admin Frontend Tests: **14/14 passed across 9 suites in 16.19s** (`frontend_admin/src/test`).
+  - TypeScript Compilation: **0 errors** (`tsc --noEmit`).
+  - Production Bundle: **Built in 4.51s** (`vite build`, 402.93 kB bundle).
+  - Flutter Mobile Suite: **30/30 passed in 4s** (`frontend_mobile/test`).
+  - Backend Regression: **198/198 passed in 65.25s** (`backend/tests`).

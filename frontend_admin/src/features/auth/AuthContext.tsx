@@ -5,6 +5,7 @@ import React, {
   useState,
   useCallback,
 } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { User } from '../../types';
 import { authService } from '../../services/authService';
 import {
@@ -29,6 +30,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
+  const queryClient = useContext(QueryClientContext);
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(() =>
     localStorage.getItem(ACCESS_TOKEN_KEY)
@@ -61,6 +63,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       } catch {
         localStorage.removeItem(ACCESS_TOKEN_KEY);
         localStorage.removeItem(REFRESH_TOKEN_KEY);
+        if (queryClient) {
+          queryClient.clear();
+        }
         if (mounted) {
           setUser(null);
           setToken(null);
@@ -111,15 +116,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     try {
       await authService.logout(refreshToken);
     } catch {
-      // Ignored
+      // Cleanly catch network errors during logout
     } finally {
       localStorage.removeItem(ACCESS_TOKEN_KEY);
       localStorage.removeItem(REFRESH_TOKEN_KEY);
+      if (queryClient) {
+        queryClient.clear();
+      }
       setUser(null);
       setToken(null);
       setIsLoading(false);
     }
-  }, []);
+  }, [queryClient]);
 
   return (
     <AuthContext.Provider
