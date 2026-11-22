@@ -276,6 +276,59 @@ async def test_secure_export_lifecycle_with_bounded_retries(
 
 
 @pytest.mark.asyncio
+async def test_interrupted_export_attempt_preserves_manifest_for_retry(
+    client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch, db_session: AsyncSession
+):
+    """
+    Simulates an interrupted download response:
+    - Verifies download_count reflects initiated download attempts.
+    - Verifies the encrypted manifest is NOT deleted upon an interrupted/first attempt.
+    - Demonstrates that subsequent retries successfully recover the complete manifest.
+    """
+    from app.models.batch_export import BatchExport
+
+    # 1. Generate codes
+    await client.post(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/generate-codes",
+        json={"quantity": 8},
+        headers=admin_headers,
+    )
+
+    # 2. Check initial DB state
+    exp_res = await db_session.execute(
+        select(BatchExport).where(BatchExport.batch_id == active_batch.id)
+    )
+    exp = exp_res.scalar_one()
+    assert exp.download_count == 0
+    assert exp.is_finalized is False
+    assert len(exp.encrypted_payload) > 0
+
+    # 3. First download attempt (initiated attempt)
+    resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert resp.status_code == 200
+
+    # Refresh DB record: download_count incremented to 1 (attempt counted),
+    # but manifest payload is NOT deleted!
+    await db_session.refresh(exp)
+    assert exp.download_count == 1
+    assert exp.is_finalized is False
+    assert len(exp.encrypted_payload) > 0
+
+    # 4. Subsequent retry (attempt 2) successfully re-downloads the complete file
+    retry_resp = await client.get(
+        f"{BASE_BATCHES_URL}/{active_batch.id}/codes/export",
+        headers=admin_headers,
+    )
+    assert retry_resp.status_code == 200
+    assert "serial_number,product_code,qr_payload" in retry_resp.text
+    rows = retry_resp.text.strip().split("\n")
+    assert len(rows) == 9  # header + 8 codes
+
+
+@pytest.mark.asyncio
 async def test_explicit_finalize_purges_manifest_immediately(
     client: AsyncClient, admin_headers: dict[str, str], active_batch: Batch
 ):

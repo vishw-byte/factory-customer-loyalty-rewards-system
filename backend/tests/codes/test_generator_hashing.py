@@ -147,3 +147,46 @@ def test_manifest_encryption_tamper_detection():
 
     with pytest.raises(InvalidTag):
         decrypt_manifest(tampered_ciphertext, nonce)
+
+
+def test_hkdf_key_derivation_independent_and_distinct():
+    """Verify that HKDF-SHA256 produces an independent 32-byte key with domain separation."""
+    from app.core.config import settings
+    from app.core.encryption import derive_manifest_key_hkdf, HKDF_MANIFEST_SALT, HKDF_MANIFEST_INFO
+
+    key1 = derive_manifest_key_hkdf()
+    assert len(key1) == 32
+    assert isinstance(key1, bytes)
+
+    # Must NOT equal the raw HMAC secret
+    assert key1 != settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+
+    # Domain separation: different info context yields distinct key
+    key2 = derive_manifest_key_hkdf(info=b"alternate-context-v2")
+    assert key1 != key2
+
+    # Different salt yields distinct key
+    key3 = derive_manifest_key_hkdf(salt=b"alternate-salt-v2")
+    assert key1 != key3
+
+
+def test_manifest_encryption_legacy_backward_compatibility():
+    """Verify backward compatibility: manifests encrypted with legacy key still decrypt."""
+    import hashlib
+    import os
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from app.core.config import settings
+    from app.core.encryption import decrypt_manifest
+
+    # Manually encrypt with legacy SHA-256 derivation
+    raw_secret = settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+    legacy_key = hashlib.sha256(b"FACTORY_MANIFEST_ENCRYPTION_SALT:" + raw_secret).digest()
+    aesgcm = AESGCM(legacy_key)
+    nonce = os.urandom(12)
+    sample_text = "serial_number,product_code,qr_payload\nLEGACY-001,ABCD-EFGH-JKLM-NPQR,https://claim"
+    ciphertext = aesgcm.encrypt(nonce, sample_text.encode("utf-8"), None)
+
+    # decrypt_manifest should gracefully fallback and decrypt legacy ciphertext
+    decrypted = decrypt_manifest(ciphertext, nonce)
+    assert decrypted == sample_text
+
