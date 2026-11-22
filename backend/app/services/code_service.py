@@ -314,13 +314,15 @@ async def consume_batch_export_encrypted(
     db.add(audit)
     await db.flush()
 
+    # Decrypt manifest CSV
     csv_content = decrypt_manifest(batch_export.encrypted_payload, batch_export.nonce)
 
+    # Only scrub encrypted payload and pop cache once max_downloads is reached or finalized
     if batch_export.is_finalized:
         batch_export.encrypted_payload = b""
         await db.flush()
+        _pending_exports.pop(batch_id, None)
 
-    _pending_exports.pop(batch_id, None)
     return csv_content, batch
 
 
