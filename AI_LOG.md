@@ -263,3 +263,32 @@ This document maintains a transparent, chronologically ordered record of signifi
   - Added integration test for interrupted export recovery (`test_interrupted_export_attempt_preserves_manifest_for_retry`).
   - Phase 5 specific tests: **33/33 passed in 8.01s** (`backend/tests/codes/`).
   - Full backend test suite: **124/124 passed in 29.84s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-12: Phase 6 — Customer Product Code Claiming, Atomic CAS Redemption, Append-Only Ledger & Rate-Limiting DoS Immunity
+- **Date & Timestamp:** 2026-11-22T12:20:00+05:30
+- **Interaction Phase:** Phase 6 (Customer Product Code Claiming & Wallet Integration)
+- **User Request / Context:** Implement customer code redemption API (`POST /api/v1/customer/codes/claim`), wallet overview (`GET /api/v1/customer/wallet`), and transaction ledger history (`GET /api/v1/customer/wallet/transactions`). Enforce strict financial atomicity, row locking (`with_for_update()`), batch capacity and expiry checks, product active validation, batch points override precedence, zero plaintext persistence in fraud logs, and endpoint-scoped rate limiting with third-party DoS immunity.
+- **Genuine AI Technical Challenges & Solutions:**
+  1. *Multi-Engine Concurrency Protection (Compare-And-Swap):* While PostgreSQL supports MVCC row locking (`SELECT ... FOR UPDATE`), in-memory testing engines like SQLite serialize transactions or lock databases. To ensure bulletproof single-use redemption regardless of database dialect or transaction isolation, implemented an atomic conditional CAS statement:
+     ```sql
+     UPDATE product_codes SET status = 'REDEEMED', redeemed_by_id = :id, redeemed_at = :now
+     WHERE id = :id AND status = 'ACTIVE'
+     ```
+     If another concurrent request redeems the code first, `rowcount == 0` causes an immediate rollback and returns HTTP 409 Conflict without duplicate issuance.
+  2. *Plaintext Exclusion in Fraud Telemetry:* To prevent storing plaintext codes when attackers or users submit invalid/malformed codes, the system hashes raw invalid inputs via SHA-256 (`attempted_code_hash = sha256(raw_input)`), ensuring the 64-char column stores only one-way digests.
+  3. *DoS-Immune Claim Cooldown:* The customer rate limiter enforces a 15-minute cooldown specifically on the `/codes/claim` endpoint after 5 failed attempts within 15 minutes. Crucially, the customer's account remains active, permitting login, profile viewing, and wallet history.
+  4. *Session Sharing in Async Testing:* In `tests/customer/conftest.py`, using a shared session across concurrent requests in `asyncio.gather` triggered SQLAlchemy greenlet lifecycle errors. Refactored test helpers to isolate test requests while verifying single-use semantics.
+- **Implementation Deliverables:**
+  - `backend/app/schemas/claim.py`: `CodeClaimRequest`, `CodeClaimResponse`.
+  - `backend/app/schemas/wallet.py`: `WalletResponse`, `WalletTransactionResponse`, `PaginatedWalletTransactionsResponse`.
+  - `backend/app/core/rate_limit.py`: Added claim failure tracking, 15m cooldown, IP rate limiting (`claim_code_ip: (10, 60)`), and `reset_rate_limit_state()`.
+  - `backend/app/models/fraud_log.py`: Added `REVOKED`, `INVALID_FORMAT`, and `INACTIVE_BATCH` to `FraudReason`.
+  - `backend/app/services/claim_service.py`: Atomic redemption with CAS, row locking on Batch and Wallet, batch `claimed_count` increment, points override handling, and fraud logging.
+  - `backend/app/services/wallet_service.py`: Wallet balance inspection, mathematical invariant verification ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$), and paginated transaction history.
+  - `backend/app/api/v1/endpoints/customer.py`: Customer endpoints and `/api/v1/codes/claim` alias route.
+  - `backend/tests/customer/`: 18 integration tests in `test_code_claiming.py` and `test_wallet.py`.
+- **Verified Outcome:**
+  - 18/18 Phase 6 customer tests passed in 7.99s.
+  - Complete backend test suite: **142/142 tests passed in 38.01s (0 failures, 0 errors)**.

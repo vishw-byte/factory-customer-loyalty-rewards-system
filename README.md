@@ -195,11 +195,12 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
+| **Backend (Phase 6 Customer Code Claiming & Wallet)** | Pytest 9.2 + aiosqlite | 18 customer code claiming, atomic CAS redemption, batch points override, rate limit claim cooldown, DoS immunity, fraud telemetry, wallet ledger reconciliation | **18 passed in 7.99s** |
 | **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 33 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export with HKDF-SHA256 key derivation, bounded retries, revocation tests | **33 passed in 8.01s** |
 | **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
 | **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33) | **124 passed in 29.84s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 18) | **142 passed in 38.01s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -373,6 +374,53 @@ Phase 5 introduces the high-entropy, zero-plaintext-storage cryptographic produc
 ## 10. Current Phase Status
 
 > [!NOTE]
-> **Phase 5 (Secure Product Code Generation): COMPLETE, AUDITED & VERIFIED.**
-> High-entropy CSPRNG Crockford Base32 generator (80 bits true entropy), keyed HMAC-SHA256 deterministic storage with zero plaintext persistence, pessimistic row locking (`with_for_update()`) and database check constraint `generated_count <= quantity`, AES-256-GCM encrypted packaging manifest database storage with bounded download retries (3 attempts within 24-hr TTL) for interrupted download recovery, explicit `/finalize` purge endpoint, audit logging on every download, status query normalization (`UNCLAIMED` -> `ACTIVE`, `CLAIMED` -> `REDEEMED`), code revocation, and Alembic migrations 004 and 005 have been implemented and verified with 30 automated tests (**121 total repository tests passing in 30.51s**).
-> Customer code scanning and redemption pipeline commences in **Phase 6** following stakeholder review and formal sign-off.
+> **Phase 6 (Customer Product Code Claiming & Wallet Integration): COMPLETE & VERIFIED.**
+> Complete customer product code claiming (`POST /api/v1/customer/codes/claim`), wallet overview (`GET /api/v1/customer/wallet`), and paginated immutable transaction ledger history (`GET /api/v1/customer/wallet/transactions`) have been implemented and verified. Features atomic Compare-And-Swap (CAS) redemption, row locking, batch points override, append-only ledger invariant verification ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$), fraud telemetry (`FraudLog`), and DoS-immune endpoint-scoped rate limiting. Verified with 18 automated tests (**142 total repository tests passing in 38.01s**).
+
+---
+
+## 11. Customer Product Code Claiming & Wallet Integration Architecture (Phase 6)
+
+Phase 6 implements the core financial transaction pipeline enabling retail customers to scan/claim physical product codes and earn loyalty points.
+
+### 11.1 Atomic Compare-And-Swap (CAS) & Concurrency Defense
+- **Single-Use Redemption Invariant:** Under high concurrency, simultaneous requests attempting to claim the exact same code are serialized using PostgreSQL pessimistic row locking (`SELECT ... FOR UPDATE`) coupled with an atomic Compare-And-Swap (CAS) conditional SQL update:
+  ```sql
+  UPDATE product_codes
+  SET status = 'REDEEMED', redeemed_by_id = :customer_id, redeemed_at = NOW()
+  WHERE id = :code_id AND status = 'ACTIVE';
+  ```
+- If another concurrent transaction commits first, `rowcount == 0` triggers an immediate rollback and returns **HTTP 409 Conflict** (`This product code has already been redeemed.`), guaranteeing zero duplicate points issuance.
+
+### 11.2 Append-Only Wallet Ledger & Financial Invariant
+- Every successful code redemption atomically updates the customer's wallet and appends an immutable `WalletTransaction` row:
+  - `amount`: Positive integer points credited (`batch.points_override` if set, else `product.default_points`).
+  - `transaction_type`: `CREDIT`
+  - `reference_type`: `PRODUCT_CODE`
+  - `reference_id`: `product_code.id`
+  - `balance_after`: Exact running wallet snapshot after crediting.
+- **Mathematical Invariant:** Reconciled on every wallet inspection:
+  $$\text{wallet.balance} \equiv \sum_{i} \text{wallet\_transactions.amount}_i$$
+
+### 11.3 Rate Limiting & DoS-Immune Design
+- **IP Level:** Maximum 10 code claim attempts per minute per IP address (`claim_code_ip: (10, 60)`).
+- **Customer Level:** 5 failed code scan attempts within a 15-minute window initiates a 15-minute cooldown (`HTTP 429 Too Many Requests` with `Retry-After: 900`).
+- **Account Protection (DoS Immunity):** Crucially, the customer's account is **NEVER** locked for authentication, profile viewing, or wallet history, eliminating third-party denial-of-service vulnerabilities.
+
+### 11.4 Fraud Telemetry (`FraudLog`)
+- Failed code scan attempts record an immutable `FraudLog` entry without storing plaintext codes:
+  - `INVALID_FORMAT`: Malformed input or non-Crockford characters. (Stores SHA-256 hash of untrusted input).
+  - `NOT_FOUND`: Syntactically valid code not present in database. (Stores HMAC-SHA256 digest).
+  - `ALREADY_CLAIMED`: Attempt to redeem a previously redeemed code.
+  - `REVOKED`: Attempt to redeem an administratively invalidated code.
+  - `EXPIRED`: Attempt to redeem a code from an expired batch.
+  - `INACTIVE_BATCH`: Attempt to redeem from a void or draft batch.
+
+### 11.5 Customer APIs
+
+| Method | Endpoint | Description | Guards & Invariants |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/customer/codes/claim` | Claim physical code & credit wallet | Authenticated Customer role. Normalizes Crockford Base32. Computes HMAC digest. Atomic CAS update. Rate limited. |
+| `POST` | `/api/v1/codes/claim` | Alias route for mobile/scanners | Identical behavior to `/api/v1/customer/codes/claim`. |
+| `GET` | `/api/v1/customer/wallet` | View wallet balance & earned points | Authenticated Customer role. Verifies ledger sum invariant. |
+| `GET` | `/api/v1/customer/wallet/transactions` | Paginated transaction history | Authenticated Customer role. Filterable by `transaction_type`. Ordered newest first. |
