@@ -299,6 +299,11 @@ The Phase 6 test suite (`backend/tests/customer/`) comprises 20 automated integr
 | **TC-FULFILL-15** | Double-Refund Prevention | Attempt to cancel/refund an already cancelled or rejected order | HTTP 400 Bad Request; direct refund engine call raises `ConflictException`. |
 | **TC-FULFILL-16** | Ledger Mathematical Parity | Execute `reconcile_wallet_ledger` after redemptions and refunds | Returns `is_reconciled == True`, `difference == 0`, ledger sum exactly equals wallet balance. |
 | **TC-CLAIM-ZERO** | Zero-Point Credit Prevention | Direct insertion of 0 amount in `wallet_transactions` or 0-point claim | Violates database check constraint `check_transaction_amount_nonzero`; `claim_service` raises HTTP 400. |
+| **TC-FULFILL-17** | Strict Refund Accounting Invariant | Corrupted `lifetime_redeemed < points_spent` | Raises `BadRequestException`; zero silent clamping; balance and stock unmutated; transaction rolled back. |
+| **TC-FULFILL-18** | Strict Inventory Count Invariant | Corrupted `redeemed_count < 1` | Raises `BadRequestException`; zero silent clamping; stock unmutated; transaction rolled back. |
+| **TC-FULFILL-19** | Tracking Number Validation & Detail View | Set `tracking_number` on `SHIPPED` status; query list vs detail | Persisted on redemption; omitted in list views; included in detail views; rejected if supplied on non-SHIPPED. |
+| **TC-FULFILL-20** | Mandatory Rejection Reason | Admin transitions status to `REJECTED` with empty reason | HTTP 422/400 validation error; rejection reason is required and persisted in `redemptions.rejection_reason`. |
+| **TC-FULFILL-21** | Database Duplicate Refund Index | Concurrent attempt to insert second `REFUND` `WalletTransaction` | Fails at database layer with `IntegrityError` violating partial unique index `uq_single_refund_per_redemption`. |
 
 ---
 

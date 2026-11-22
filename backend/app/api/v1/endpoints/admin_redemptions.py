@@ -89,6 +89,8 @@ async def update_status(
         admin_id=admin.id,
         redemption_id=redemption_id,
         target_status=payload.status,
+        tracking_number=payload.tracking_number,
+        rejection_reason=payload.rejection_reason,
         notes=payload.notes,
         ip_address=ip,
     )

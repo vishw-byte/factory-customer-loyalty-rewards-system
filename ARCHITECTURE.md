@@ -529,20 +529,40 @@ sequenceDiagram
         else No Prior Refund
             Note over Svc,DB: Canonical Lock Step 2: Lock Reward Row
             Svc->>DB: SELECT * FROM rewards WHERE id = :reward_id FOR UPDATE
+            Note over Svc: Pre-condition: reward.redeemed_count >= 1 (Abort on violation)
             Svc->>DB: UPDATE rewards SET stock_quantity += 1, redeemed_count -= 1
             
             Note over Svc,DB: Canonical Lock Step 3: Lock Customer Wallet Row
             Svc->>DB: SELECT * FROM wallets WHERE customer_id = :cust_id FOR UPDATE
+            Note over Svc: Pre-condition: wallet.lifetime_redeemed >= points_spent (Abort on violation)
             Svc->>DB: UPDATE wallets SET balance += points_spent, lifetime_redeemed -= points_spent
             
             Note over Svc,DB: Step 4: Append Positive Immutable REFUND Transaction
+            Note over DB: Enforced by partial unique index uq_single_refund_per_redemption
             Svc->>DB: INSERT INTO wallet_transactions (amount=+points_spent, type='REFUND', ref_type='REDEMPTION', ...)
             
             Note over Svc,DB: Step 5: Update Order Status & Audit Trail
-            Svc->>DB: UPDATE redemptions SET status=CANCELLED/REJECTED, cancelled_at=NOW
+            Svc->>DB: UPDATE redemptions SET status=CANCELLED/REJECTED, cancelled_at=NOW, tracking/reason persisted
             Svc->>DB: INSERT INTO audit_logs (action=CANCEL/REJECT, target_id=redemption_id, change_diff=metadata)
             Svc->>DB: COMMIT TRANSACTION
             Svc-->>User: 200 OK (Refund Confirmed, Restored Balance)
         end
     end
 ```
+
+### 7.3 Production Hardening & Database Constraints (Phase 8.1)
+- **Alembic Migration 008 (`008_harden_constraints_and_refund_index.py`):** Adds partial unique index, database check constraints, and columns `rejection_reason` and `tracking_number` to `redemptions`.
+- **Database Partial Unique Index:**
+  ```sql
+  CREATE UNIQUE INDEX uq_single_refund_per_redemption 
+  ON wallet_transactions (reference_id) 
+  WHERE reference_type = 'REDEMPTION' AND transaction_type = 'REFUND';
+  ```
+  Guarantees physical storage-level protection against double-refund replay race conditions.
+- **Hardened Check Constraints:**
+  - `check_transaction_amount_nonzero`: `amount != 0` on `wallet_transactions`
+  - `check_product_points_positive`: `default_points > 0` on `products` (replaces legacy $\ge 0$)
+  - `check_batch_points_override_positive`: `points_override IS NULL OR points_override > 0` on `batches`
+- **Strict Invariants without Silent Clamping:** In `_execute_redemption_refund`, silent clamping expressions (`max(0, ...)`) are replaced with explicit pre-condition checks (`wallet.lifetime_redeemed >= points_to_refund`, `reward.redeemed_count >= 1`). Any invariant violation raises `BadRequestException` and aborts transaction atomically.
+- **Fulfillment Fields:** Persists `tracking_number` (max 255 chars, allowed exclusively on `SHIPPED`) and `rejection_reason` (mandatory on `REJECTED`) to `redemptions`.
+- **PostgreSQL Concurrency Status & Test Reality:** The codebase employs canonical `with_for_update()` lock ordering (`Redemption -> Reward -> Wallet`). In the automated test harness, tests run hermetically against SQLite using `aiosqlite`, where row locks fall back to SQLite table/file locking. Concurrency invariants are fundamentally guaranteed by PostgreSQL check constraints and unique indexes, pending deployment in live multi-worker PostgreSQL staging.

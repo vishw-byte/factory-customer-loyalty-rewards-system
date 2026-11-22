@@ -17,6 +17,7 @@ from typing import Optional, Tuple
 import uuid
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -64,12 +65,18 @@ async def _execute_redemption_refund(
     Executes an atomic refund for a PENDING redemption.
     Enforces canonical lock ordering: Redemption (already locked) -> Reward -> Wallet.
     Guarantees idempotency by asserting no prior REFUND transaction exists.
+    Enforces strict invariant validation without silent clamping.
     Restocks reward inventory and creates an immutable REFUND transaction.
-    Returns the points refunded and the new wallet balance.
+    Returns the new wallet balance.
     """
     now_utc = datetime.now(timezone.utc)
+    points_to_refund = redemption.points_spent
 
-    # 1. Double-refund prevention check
+    # 1. Precondition: Refund points must be strictly positive
+    if points_to_refund <= 0:
+        raise BadRequestException("Refund amount must be strictly greater than zero.")
+
+    # 2. Canonical Lock Step 1 & Double-refund prevention check
     dup_refund_stmt = select(WalletTransaction).where(
         WalletTransaction.reference_type == ReferenceType.REDEMPTION,
         WalletTransaction.reference_id == redemption.id,
@@ -79,28 +86,44 @@ async def _execute_redemption_refund(
     if dup_refund is not None:
         raise ConflictException("Redemption has already been refunded.")
 
-    # 2. Canonical Lock Step 2: Reward (SELECT ... FOR UPDATE)
+    # 3. Canonical Lock Step 2: Reward (SELECT ... FOR UPDATE)
     reward_stmt = select(Reward).where(Reward.id == redemption.reward_id).with_for_update()
     reward = (await db.execute(reward_stmt)).scalar_one_or_none()
-    if reward:
-        reward.stock_quantity += 1
-        reward.redeemed_count = max(0, reward.redeemed_count - 1)
-        reward.updated_at = now_utc
+    if reward is not None:
+        if reward.redeemed_count < 1:
+            raise BadRequestException(
+                f"Inventory accounting violation: reward {reward.id} redeemed_count ({reward.redeemed_count}) is less than 1."
+            )
 
-    # 3. Canonical Lock Step 3: Customer Wallet (SELECT ... FOR UPDATE)
+    # 4. Canonical Lock Step 3: Customer Wallet (SELECT ... FOR UPDATE)
     wallet_stmt = select(Wallet).where(Wallet.customer_id == redemption.customer_id).with_for_update()
     wallet = (await db.execute(wallet_stmt)).scalar_one_or_none()
     if wallet is None:
         wallet = await get_or_create_wallet(db, redemption.customer_id)
         wallet = (await db.execute(wallet_stmt)).scalar_one()
 
-    # 4. Atomic Balance Reversal
-    points_to_refund = redemption.points_spent
+    # Precondition: Verify wallet ownership matches redemption customer
+    if wallet.customer_id != redemption.customer_id:
+        raise BadRequestException("Redemption customer does not match wallet owner.")
+
+    # Precondition: Verify lifetime_redeemed is sufficient (no silent clamping)
+    if wallet.lifetime_redeemed < points_to_refund:
+        raise BadRequestException(
+            f"Financial accounting violation: wallet lifetime_redeemed ({wallet.lifetime_redeemed}) is less than refund points ({points_to_refund})."
+        )
+
+    # 5. Atomic Inventory Restock (Strict decrement without silent clamping)
+    if reward is not None:
+        reward.stock_quantity += 1
+        reward.redeemed_count -= 1
+        reward.updated_at = now_utc
+
+    # 6. Atomic Balance Reversal (Strict decrement without silent clamping)
     wallet.balance += points_to_refund
-    wallet.lifetime_redeemed = max(0, wallet.lifetime_redeemed - points_to_refund)
+    wallet.lifetime_redeemed -= points_to_refund
     wallet.updated_at = now_utc
 
-    # 5. Record Immutable Positive REFUND Transaction
+    # 7. Record Immutable Positive REFUND Transaction
     refund_txn_id = uuid.uuid4()
     refund_txn = WalletTransaction(
         id=refund_txn_id,
@@ -116,12 +139,14 @@ async def _execute_redemption_refund(
     )
     db.add(refund_txn)
 
-    # 6. Update Redemption Entity
+    # 8. Update Redemption Entity
     redemption.status = new_status
     redemption.cancelled_at = now_utc
     redemption.updated_at = now_utc
+    if new_status == RedemptionStatus.REJECTED and reason:
+        redemption.rejection_reason = reason
 
-    # 7. Write Audit Trail (Privacy-safe: no shipping address in audit log)
+    # 9. Write Audit Trail (Privacy-safe: no shipping address in audit log)
     audit = AuditLog(
         id=uuid.uuid4(),
         admin_id=actor_user_id,
@@ -212,7 +237,7 @@ async def get_redemption_detail_admin(
     db: AsyncSession, redemption_id: uuid.UUID
 ) -> AdminRedemptionDetailResponse:
     """
-    Retrieve full redemption details including shipping address and customer name.
+    Retrieve full redemption details including shipping address, tracking number, and customer name.
     """
     stmt = (
         select(Redemption)
@@ -234,6 +259,8 @@ async def get_redemption_detail_admin(
         points_spent=redemption.points_spent,
         status=redemption.status,
         shipping_address=redemption.shipping_address,
+        tracking_number=redemption.tracking_number,
+        rejection_reason=redemption.rejection_reason,
         idempotency_key=redemption.idempotency_key,
         created_at=redemption.created_at,
         updated_at=redemption.updated_at,
@@ -248,14 +275,16 @@ async def update_redemption_status_admin(
     admin_id: uuid.UUID,
     redemption_id: uuid.UUID,
     target_status: RedemptionStatus,
+    tracking_number: Optional[str] = None,
+    rejection_reason: Optional[str] = None,
     notes: Optional[str] = None,
     ip_address: Optional[str] = None,
 ) -> AdminRedemptionDetailResponse:
     """
     Transition fulfillment status from Admin panel:
-    - PENDING -> SHIPPED: sets shipped_at
+    - PENDING -> SHIPPED: sets shipped_at and optional tracking_number
     - SHIPPED -> DELIVERED: sets delivered_at
-    - PENDING -> REJECTED: triggers atomic point refund & restock
+    - PENDING -> REJECTED: triggers atomic point refund & restock with mandatory reason
     """
     allowed_admin_targets = {
         RedemptionStatus.SHIPPED,
@@ -298,6 +327,8 @@ async def update_redemption_status_admin(
         redemption.status = RedemptionStatus.SHIPPED
         redemption.shipped_at = now_utc
         redemption.updated_at = now_utc
+        if tracking_number:
+            redemption.tracking_number = tracking_number.strip()
 
         audit = AuditLog(
             id=uuid.uuid4(),
@@ -309,6 +340,7 @@ async def update_redemption_status_admin(
                 {
                     "previous_status": current_status.value,
                     "new_status": target_status.value,
+                    "tracking_number": redemption.tracking_number,
                     "notes": notes,
                 }
             ),
@@ -349,17 +381,32 @@ async def update_redemption_status_admin(
             raise BadRequestException(
                 f"Only PENDING redemptions can be rejected (current: {current_status.value})."
             )
-        # Execute atomic refund
+        effective_reason = (rejection_reason or notes or "").strip()
+        if not effective_reason:
+            raise BadRequestException("Rejection reason is mandatory when rejecting a redemption.")
+
+        # Execute atomic refund with mandatory reason
         await _execute_redemption_refund(
             db=db,
             redemption=redemption,
             new_status=RedemptionStatus.REJECTED,
             actor_user_id=admin_id,
-            reason=notes,
+            reason=effective_reason,
             ip_address=ip_address,
         )
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        err_str = str(exc).lower()
+        if "uq_single_refund_per_redemption" in err_str:
+            raise ConflictException("Redemption has already been refunded.")
+        raise
+    except Exception:
+        await db.rollback()
+        raise
+
     await db.refresh(redemption)
 
     return AdminRedemptionDetailResponse(
@@ -373,6 +420,8 @@ async def update_redemption_status_admin(
         points_spent=redemption.points_spent,
         status=redemption.status,
         shipping_address=redemption.shipping_address,
+        tracking_number=redemption.tracking_number,
+        rejection_reason=redemption.rejection_reason,
         idempotency_key=redemption.idempotency_key,
         created_at=redemption.created_at,
         updated_at=redemption.updated_at,
@@ -453,6 +502,8 @@ async def get_redemption_detail_customer(
         points_spent=redemption.points_spent,
         status=redemption.status,
         shipping_address=redemption.shipping_address,
+        tracking_number=redemption.tracking_number,
+        rejection_reason=redemption.rejection_reason,
         created_at=redemption.created_at,
         updated_at=redemption.updated_at,
         shipped_at=redemption.shipped_at,
@@ -526,6 +577,8 @@ async def update_shipping_address_customer(
         points_spent=redemption.points_spent,
         status=redemption.status,
         shipping_address=redemption.shipping_address,
+        tracking_number=redemption.tracking_number,
+        rejection_reason=redemption.rejection_reason,
         created_at=redemption.created_at,
         updated_at=redemption.updated_at,
         shipped_at=redemption.shipped_at,
@@ -568,7 +621,17 @@ async def cancel_redemption_customer(
         ip_address=ip_address,
     )
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        err_str = str(exc).lower()
+        if "uq_single_refund_per_redemption" in err_str:
+            raise ConflictException("Redemption has already been refunded.")
+        raise
+    except Exception:
+        await db.rollback()
+        raise
 
     return RedemptionCancelResponse(
         success=True,

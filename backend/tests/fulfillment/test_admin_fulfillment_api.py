@@ -12,6 +12,7 @@ from app.models.audit_log import AuditLog
 from app.models.redemption import Redemption, RedemptionStatus
 from app.models.reward import Reward
 from app.models.user import User
+from app.models.wallet import Wallet
 from tests.fulfillment.conftest import fund_wallet
 
 ADMIN_REDEMPTIONS_URL = "/api/v1/admin/redemptions"
@@ -284,3 +285,141 @@ async def test_admin_rbac_and_unauthorized(
     # Unauthenticated
     resp = await client.get(ADMIN_REDEMPTIONS_URL)
     assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_shipping_tracking_number_persistence_and_detail(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """
+    Tracking number is persisted to redemption entity and returned in detail responses.
+    Whitespace is trimmed automatically.
+    """
+    await fund_wallet(db_session, customer_user.id, amount=1000)
+    order_data = await _create_test_order(client, customer_headers, physical_reward.id)
+    redemption_id = order_data["redemption_id"]
+
+    # 1. Ship order with tracking number (with surrounding whitespace)
+    ship_resp = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "SHIPPED", "tracking_number": "   FEDEX-9876543210   ", "notes": "Dispatched"},
+        headers=admin_headers,
+    )
+    assert ship_resp.status_code == 200
+    ship_data = ship_resp.json()
+    assert ship_data["status"] == "SHIPPED"
+    assert ship_data["tracking_number"] == "FEDEX-9876543210"
+
+    # 2. Verify in database
+    db_order = (await db_session.execute(select(Redemption).where(Redemption.id == uuid.UUID(redemption_id)))).scalar_one()
+    assert db_order.tracking_number == "FEDEX-9876543210"
+    assert db_order.shipped_at is not None
+
+    # 3. Verify in Admin detail endpoint
+    detail_resp = await client.get(f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}", headers=admin_headers)
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["tracking_number"] == "FEDEX-9876543210"
+
+    # 4. Verify in Customer detail endpoint
+    cust_detail = await client.get(f"/api/v1/customer/redemptions/{redemption_id}", headers=customer_headers)
+    assert cust_detail.status_code == 200
+    assert cust_detail.json()["tracking_number"] == "FEDEX-9876543210"
+
+
+@pytest.mark.asyncio
+async def test_admin_shipping_tracking_number_validation(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """Tracking number validation: cannot be blank if supplied; cannot be passed for non-SHIPPED statuses."""
+    await fund_wallet(db_session, customer_user.id, amount=1000)
+    order_data = await _create_test_order(client, customer_headers, physical_reward.id)
+    redemption_id = order_data["redemption_id"]
+
+    # 1. Empty tracking number rejected
+    resp = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "SHIPPED", "tracking_number": "   "},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 422
+
+    # 2. Tracking number supplied for non-SHIPPED status (e.g. DELIVERED or REJECTED)
+    resp2 = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "REJECTED", "tracking_number": "TRACK123", "rejection_reason": "Item unavailable"},
+        headers=admin_headers,
+    )
+    assert resp2.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_admin_rejection_mandatory_reason_and_persistence(
+    client: AsyncClient,
+    admin_headers: dict[str, str],
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """
+    Admin rejection mandates a non-empty reason.
+    Missing or whitespace-only reason returns 422.
+    Valid reason is persisted to redemption.rejection_reason and returned in detail responses.
+    No refund is executed when rejection validation fails.
+    """
+    initial_balance = 1000
+    await fund_wallet(db_session, customer_user.id, amount=initial_balance)
+    order_data = await _create_test_order(client, customer_headers, physical_reward.id)
+    redemption_id = order_data["redemption_id"]
+
+    # 1. Missing rejection reason -> 422
+    resp1 = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "REJECTED"},
+        headers=admin_headers,
+    )
+    assert resp1.status_code == 422
+
+    # 2. Empty/whitespace rejection reason -> 422
+    resp2 = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "REJECTED", "rejection_reason": "   "},
+        headers=admin_headers,
+    )
+    assert resp2.status_code == 422
+
+    # Verify NO refund occurred after failed validation
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.customer_id == customer_user.id))).scalar_one()
+    assert wallet.balance == initial_balance - physical_reward.points_required
+
+    # 3. Valid rejection reason -> 200 OK & persisted
+    reason_text = "Factory packaging defective; SKU recalled for inspection"
+    resp3 = await client.patch(
+        f"{ADMIN_REDEMPTIONS_URL}/{redemption_id}/status",
+        json={"status": "REJECTED", "rejection_reason": reason_text},
+        headers=admin_headers,
+    )
+    assert resp3.status_code == 200
+    data = resp3.json()
+    assert data["status"] == "REJECTED"
+    assert data["rejection_reason"] == reason_text
+
+    # 4. Verify in DB
+    db_order = (await db_session.execute(select(Redemption).where(Redemption.id == uuid.UUID(redemption_id)))).scalar_one()
+    assert db_order.status == RedemptionStatus.REJECTED
+    assert db_order.rejection_reason == reason_text
+
+    # 5. Verify in Customer detail response
+    cust_resp = await client.get(f"/api/v1/customer/redemptions/{redemption_id}", headers=customer_headers)
+    assert cust_resp.status_code == 200
+    assert cust_resp.json()["rejection_reason"] == reason_text

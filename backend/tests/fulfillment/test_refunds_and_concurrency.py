@@ -2,6 +2,7 @@
 Integration and Security tests for Atomic Point Refunds, Restocking, and Ledger Integrity.
 """
 
+import asyncio
 import uuid
 import pytest
 from httpx import AsyncClient
@@ -9,7 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictException
+from app.core.exceptions import BadRequestException, ConflictException
+from app.models.batch import Batch, BatchStatus
+from app.models.product import Product
 from app.models.redemption import Redemption, RedemptionStatus
 from app.models.reward import Reward
 from app.models.user import User
@@ -278,3 +281,256 @@ async def test_zero_point_credit_prevention(db_session: AsyncSession, customer_u
     with pytest.raises(IntegrityError):
         await db_session.commit()
     await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_refund_accounting_invariant_lifetime_redeemed_deficit(
+    client: AsyncClient,
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """
+    Financial Invariant Check:
+    If wallet.lifetime_redeemed is corrupt (< points_to_refund),
+    _execute_redemption_refund aborts with BadRequestException and rolls back.
+    No silent clamping occurs. Balance, stock, and status remain unchanged.
+    """
+    customer_id = customer_user.id
+    reward_id = physical_reward.id
+    await fund_wallet(db_session, customer_id, amount=1000)
+    order_resp = await client.post(
+        f"/api/v1/customer/rewards/{reward_id}/redeem",
+        json={"shipping_address": "123 Invariant Deficit Street, Detroit, MI 48201"},
+        headers=customer_headers,
+    )
+    order_id = uuid.UUID(order_resp.json()["redemption_id"])
+
+    # Simulate anomalous corrupted state: lifetime_redeemed manually wiped to 0
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.customer_id == customer_id))).scalar_one()
+    pre_balance = wallet.balance
+    wallet.lifetime_redeemed = 0
+    await db_session.commit()
+
+    reward = (await db_session.execute(select(Reward).where(Reward.id == reward_id))).scalar_one()
+    initial_stock = reward.stock_quantity
+
+    redemption = (await db_session.execute(select(Redemption).where(Redemption.id == order_id))).scalar_one()
+
+    # Invariant failure must reject without silent clamping
+    with pytest.raises(BadRequestException, match="Financial accounting violation"):
+        await _execute_redemption_refund(
+            db=db_session,
+            redemption=redemption,
+            new_status=RedemptionStatus.CANCELLED,
+            actor_user_id=customer_id,
+        )
+    await db_session.rollback()
+
+    # Verify no partial refund or mutation occurred
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.customer_id == customer_id))).scalar_one()
+    assert wallet.balance == pre_balance
+    redemption = (await db_session.execute(select(Redemption).where(Redemption.id == order_id))).scalar_one()
+    assert redemption.status == RedemptionStatus.PENDING
+
+    reward = (await db_session.execute(select(Reward).where(Reward.id == reward_id))).scalar_one()
+    assert reward.stock_quantity == initial_stock
+
+
+@pytest.mark.asyncio
+async def test_refund_accounting_invariant_reward_redeemed_count_zero(
+    client: AsyncClient,
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """
+    Inventory Invariant Check:
+    If reward.redeemed_count is corrupt (< 1),
+    _execute_redemption_refund aborts with BadRequestException and rolls back.
+    No silent clamping occurs.
+    """
+    customer_id = customer_user.id
+    reward_id = physical_reward.id
+    await fund_wallet(db_session, customer_id, amount=1000)
+    order_resp = await client.post(
+        f"/api/v1/customer/rewards/{reward_id}/redeem",
+        json={"shipping_address": "456 Inventory Invariant Way, Detroit, MI 48201"},
+        headers=customer_headers,
+    )
+    order_id = uuid.UUID(order_resp.json()["redemption_id"])
+
+    # Corrupt inventory count: set redeemed_count = 0
+    reward = (await db_session.execute(select(Reward).where(Reward.id == reward_id))).scalar_one()
+    reward.redeemed_count = 0
+    await db_session.commit()
+
+    redemption = (await db_session.execute(select(Redemption).where(Redemption.id == order_id))).scalar_one()
+
+    with pytest.raises(BadRequestException, match="Inventory accounting violation"):
+        await _execute_redemption_refund(
+            db=db_session,
+            redemption=redemption,
+            new_status=RedemptionStatus.CANCELLED,
+            actor_user_id=customer_id,
+        )
+    await db_session.rollback()
+
+    redemption = (await db_session.execute(select(Redemption).where(Redemption.id == order_id))).scalar_one()
+    assert redemption.status == RedemptionStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_partial_unique_index_duplicate_refund_enforcement(
+    db_session: AsyncSession,
+    customer_user: User,
+):
+    """
+    Database Invariant Check (Task 2 & 3):
+    Partial unique index uq_single_refund_per_redemption prevents multiple REFUND
+    transactions for the same redemption reference_id at the database level.
+    """
+    wallet = await fund_wallet(db_session, customer_user.id, amount=500)
+    ref_order_id = uuid.uuid4()
+
+    # 1. First REFUND row succeeds
+    refund1 = WalletTransaction(
+        id=uuid.uuid4(),
+        wallet_id=wallet.id,
+        amount=150,
+        transaction_type=TransactionType.REFUND,
+        reference_type=ReferenceType.REDEMPTION,
+        reference_id=ref_order_id,
+        balance_after=wallet.balance + 150,
+        notes="First valid refund",
+    )
+    db_session.add(refund1)
+    await db_session.commit()
+
+    # 2. Second REFUND for the SAME redemption reference_id violates partial unique index
+    refund2 = WalletTransaction(
+        id=uuid.uuid4(),
+        wallet_id=wallet.id,
+        amount=150,
+        transaction_type=TransactionType.REFUND,
+        reference_type=ReferenceType.REDEMPTION,
+        reference_id=ref_order_id,
+        balance_after=wallet.balance + 300,
+        notes="Illegitimate duplicate refund",
+    )
+    db_session.add(refund2)
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_check_constraints_product_and_batch_points(
+    db_session: AsyncSession,
+):
+    """
+    Database Constraints Check:
+    - check_product_points_positive: Product.default_points > 0
+    - check_batch_points_override_positive: Batch.points_override > 0
+    """
+    # 1. default_points = 0 violates check_product_points_positive
+    bad_prod = Product(
+        id=uuid.uuid4(),
+        sku="TEST-ZERO-POINTS-SKU",
+        name="Zero Points Tool",
+        category="Tools",
+        packaging_type="BOX",
+        default_points=0,
+    )
+    db_session.add(bad_prod)
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+    # 2. points_override = 0 violates check_batch_points_override_positive
+    valid_prod = Product(
+        id=uuid.uuid4(),
+        sku="TEST-VALID-SKU",
+        name="Valid Product",
+        category="Tools",
+        packaging_type="BOX",
+        default_points=100,
+    )
+    db_session.add(valid_prod)
+    await db_session.flush()
+
+    bad_batch = Batch(
+        id=uuid.uuid4(),
+        batch_number="BATCH-ZERO-OVERRIDE",
+        product=valid_prod,
+        quantity=50,
+        points_override=0,
+        status=BatchStatus.DRAFT,
+    )
+    db_session.add(bad_batch)
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+    db_session.add(valid_prod)
+    await db_session.commit()
+
+    bad_batch = Batch(
+        id=uuid.uuid4(),
+        batch_number="BATCH-ZERO-OVERRIDE",
+        product_id=valid_prod.id,
+        quantity=50,
+        points_override=0,
+        status=BatchStatus.DRAFT,
+    )
+    db_session.add(bad_batch)
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cancellation_race_handling(
+    client: AsyncClient,
+    customer_headers: dict[str, str],
+    customer_user: User,
+    physical_reward: Reward,
+    db_session: AsyncSession,
+):
+    """
+    Concurrency Race Check:
+    Two simultaneous cancellation requests dispatched via asyncio.gather.
+    Exactly one request succeeds (HTTP 200); the racing request fails (HTTP 400).
+    Net wallet balance is credited only once.
+    Reconciliation verifies 100% ledger parity.
+    """
+    initial_balance = 1000
+    await fund_wallet(db_session, customer_user.id, amount=initial_balance)
+    order_resp = await client.post(
+        f"/api/v1/customer/rewards/{physical_reward.id}/redeem",
+        json={"shipping_address": "777 Concurrency Race Expressway, Detroit, MI 48201"},
+        headers=customer_headers,
+    )
+    order_id = order_resp.json()["redemption_id"]
+
+    # Dispatch simultaneous cancellation attempts
+    cancel_url = f"/api/v1/customer/redemptions/{order_id}/cancel"
+    res1, res2 = await asyncio.gather(
+        client.post(cancel_url, headers=customer_headers),
+        client.post(cancel_url, headers=customer_headers),
+    )
+
+    statuses = [res1.status_code, res2.status_code]
+    assert 200 in statuses
+    assert 400 in statuses or 409 in statuses
+
+    # Verify points credited exactly once (restored to initial 1000)
+    wallet = (await db_session.execute(select(Wallet).where(Wallet.customer_id == customer_user.id))).scalar_one()
+    assert wallet.balance == initial_balance
+
+    # Verify ledger parity
+    is_reconciled, balance, ledger_sum = await reconcile_wallet_ledger(db_session, customer_user.id)
+    assert is_reconciled is True
+    assert balance == initial_balance
+    assert ledger_sum == initial_balance

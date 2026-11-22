@@ -510,14 +510,26 @@ Phase 8 implements physical merchandise fulfillment workflows, shipping address 
 When an order in `PENDING` is rejected by an administrator or cancelled by a customer:
 1. **Canonical Lock Hierarchy:**
    $$\text{Redemption (Row Lock FOR UPDATE)} \longrightarrow \text{Reward (Row Lock FOR UPDATE)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)}$$
-2. **Double-Refund Prevention:** The engine validates `redemption.status == PENDING` under lock and verifies that no prior `WalletTransaction` with `reference_type == REDEMPTION`, `reference_id == redemption.id`, and `transaction_type == REFUND` exists.
-3. **Atomic Balance & Inventory Reversal:**
-   - `wallet.balance += redemption.points_spent`
-   - `wallet.lifetime_redeemed = max(0, wallet.lifetime_redeemed - redemption.points_spent)`
-   - `reward.stock_quantity += 1`
-   - `reward.redeemed_count = max(0, reward.redeemed_count - 1)`
+2. **Double-Refund Prevention (Multi-Layered):**
+   - **Application Guard:** Validates `redemption.status == PENDING` under lock and queries `WalletTransaction` for existing `REFUND` for this redemption.
+   - **Database Partial Unique Index:** PostgreSQL partial unique index `uq_single_refund_per_redemption` on `wallet_transactions (reference_id) WHERE reference_type = 'REDEMPTION' AND transaction_type = 'REFUND'` prevents duplicate refunds at the physical storage engine layer.
+3. **Strict Accounting Invariant Validation (No Silent Clamping):**
+   - Pre-condition check: `wallet.lifetime_redeemed >= redemption.points_spent`. If violated, raises `BadRequestException` and aborts transaction.
+   - Pre-condition check: `reward.redeemed_count >= 1`. If violated, raises `BadRequestException` and aborts transaction.
+   - Pre-condition check: `points_to_refund > 0`. If violated, raises `BadRequestException` and aborts transaction.
+   - Pre-condition check: `wallet.customer_id == redemption.customer_id`.
+   - On invariant verification:
+     - `wallet.balance += redemption.points_spent`
+     - `wallet.lifetime_redeemed -= redemption.points_spent`
+     - `reward.stock_quantity += 1`
+     - `reward.redeemed_count -= 1`
 4. **Append-Only Ledger Entry:** Appends an immutable `WalletTransaction` with positive `amount` (`amount > 0`), `transaction_type = REFUND`, `reference_type = REDEMPTION`, and running `balance_after`.
 5. **Audit Logging:** An `AuditLog` entry is appended capturing actor, target, refunded point count, and action (`REJECT_REDEMPTION` or `CANCEL_REDEMPTION`).
+
+### 13.4 Tracking Number & Rejection Reason Enforcement
+- **Tracking Number Persistence:** Admins may supply `tracking_number` when updating status to `SHIPPED`. Validated (trimmed, max 255 chars, non-empty, disallowed on non-SHIPPED statuses). Persisted in `redemptions.tracking_number`.
+- **Mandatory Rejection Reason:** When transitioning status to `REJECTED`, a non-empty `rejection_reason` or note is strictly mandatory (HTTP 422/400). Persisted in `redemptions.rejection_reason`.
+- **Data Privacy:** `shipping_address` and `tracking_number` are omitted from list views and exposed exclusively in detailed single-record views.
 
 ### 13.4 Data Privacy & Security Guards
 - **Address Privacy in Lists:** Shipping addresses are strictly omitted from list views (`AdminRedemptionResponse` and `CustomerRedemptionItem`). Addresses are accessible only in single-record detail views (`AdminRedemptionDetailResponse` and `CustomerRedemptionDetail`).

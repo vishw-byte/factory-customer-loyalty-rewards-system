@@ -8,9 +8,11 @@ from sqlalchemy import (
     DateTime,
     Enum as SQLEnum,
     ForeignKey,
+    Index,
     Integer,
     Text,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -77,6 +79,13 @@ class WalletTransaction(Base):
     __table_args__ = (
         CheckConstraint("balance_after >= 0", name="check_transaction_balance_after_non_negative"),
         CheckConstraint("amount != 0", name="check_transaction_amount_nonzero"),
+        Index(
+            "uq_single_refund_per_redemption",
+            "reference_id",
+            unique=True,
+            postgresql_where=text("reference_type = 'REDEMPTION' AND transaction_type = 'REFUND'"),
+            sqlite_where=text("reference_type = 'REDEMPTION' AND transaction_type = 'REFUND'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

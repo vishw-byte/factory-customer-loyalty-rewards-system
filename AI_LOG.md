@@ -381,3 +381,33 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - Fulfillment suite: **16/16 passed in 10.38s** (`backend/tests/fulfillment/`).
   - Full backend test suite: **190/190 passed in 81.90s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-17: Phase 8.1 Hardening — Strict Refund Accounting Invariants, Database Constraints, Partial Unique Index, and Tracking Persistence
+- **Date & Timestamp:** 2026-11-22T15:45:00+05:30
+- **Interaction Phase:** Phase 8.1 (Fulfillment Hardening & Security Audit Remediation)
+- **User Request / Context:** Conduct targeted production hardening addressing all security audit findings:
+  1. Strict refund accounting invariants in `fulfillment_service.py` (`_execute_redemption_refund`): eliminate silent clamping (`max(0, ...)`), mandate pre-condition validations (`wallet.lifetime_redeemed >= points_to_refund`, `reward.redeemed_count >= 1`, `points_to_refund > 0`, wallet/customer relationship). Raise domain `BadRequestException` and abort transaction without mutating state on invariant failure.
+  2. Database-level duplicate refund protection: create Alembic migration `008_harden_constraints_and_refund_index.py` adding PostgreSQL partial unique index `uq_single_refund_per_redemption` on `wallet_transactions (reference_id)` where `reference_type = 'REDEMPTION' AND transaction_type = 'REFUND'`. Pre-check existing rows for duplicates before index creation. Handle `IntegrityError` safely in application layer and map to `ConflictException`.
+  3. Missing database check constraints: in migration 008, add check constraints `check_transaction_amount_nonzero` (`amount != 0`), `check_product_points_positive` (`default_points > 0`), and `check_batch_points_override_positive` (`points_override IS NULL OR points_override > 0`). Pre-check existing row violations before constraint addition. Add full downgrade logic.
+  4. Tracking number persistence: accept `tracking_number: Optional[str]` on status update, validate format (max 255 chars, trim whitespace, reject blank, allowed exclusively on `SHIPPED` status). Persist to `redemptions.tracking_number`. Omit from list responses, include in detail responses.
+  5. Mandatory rejection reason: require non-empty reason when transitioning status to `REJECTED` (reject blank with 422/400). Persist in `redemptions.rejection_reason`.
+  6. Transaction and lock safety: preserve canonical lock ordering (`Redemption` -> `Reward` -> `Wallet`).
+  7. Maintain honest documentation regarding PostgreSQL concurrency limitations in the SQLite test harness.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *MissingGreenlet on Model Property Access after Commit/Rollback:* In async SQLAlchemy with `aiosqlite`, calling `db_session.commit()` or `db_session.rollback()` in unit tests expires model instances. Accessing attributes or relationship properties (e.g. `valid_prod.id` or `customer_user.id`) outside a greenlet context triggers `sqlalchemy.exc.StatementError: (sqlalchemy.exc.MissingGreenlet) greenlet_spawn has not been called`. Resolved by saving primitive UUID variables (`prod_id = valid_prod.id`, `customer_id = customer_user.id`) prior to database mutations, and utilizing `await db_session.flush()` during check constraint failure tests to evaluate constraints without prematurely expiring session identity maps.
+  2. *Product Packaging Type NOT NULL Constraint:* In `test_check_constraints_product_and_batch_points`, test fixtures instantiated `Product` without specifying `packaging_type`. SQLite threw `IntegrityError: NOT NULL constraint failed: products.packaging_type`. Resolved by explicitly providing `packaging_type="BOX"`.
+  3. *Wallet Import Missing in Admin Test File:* In `test_admin_fulfillment_api.py`, `Wallet` was unimported when seeding test wallet data. Added `from app.models.wallet import Wallet`.
+- **Implementation Deliverables:**
+  - `backend/alembic/versions/008_harden_constraints_and_refund_index.py`: Complete migration script with partial unique index, database check constraints, columns `rejection_reason` and `tracking_number`, pre-checks, and full downgrade support.
+  - `backend/app/models/wallet.py`: Added `Index("uq_single_refund_per_redemption", ...)` to `WalletTransaction.__table_args__`.
+  - `backend/app/schemas/fulfillment.py`: Added `tracking_number` and `rejection_reason` to schemas; added `@model_validator(mode="after")` enforcing validation rules.
+  - `backend/app/services/fulfillment_service.py`: Strict pre-condition validations eliminating silent clamping; tracking number and rejection reason persistence; `IntegrityError` mapping for duplicate refund index.
+  - `backend/app/api/v1/endpoints/admin_redemptions.py`: Passed payload parameters to fulfillment service.
+  - `backend/tests/fulfillment/test_admin_fulfillment_api.py`: Added 3 tests for tracking persistence, tracking validation, and mandatory rejection reason.
+  - `backend/tests/fulfillment/test_refunds_and_concurrency.py`: Added 5 tests for refund accounting invariants, partial unique index duplicate prevention, check constraints, zero-point credit prevention, and concurrency handling.
+- **Verified Outcome:**
+  - Fulfillment suite: **24/24 passed in 30.74s** (`backend/tests/fulfillment/`).
+  - Full project test suite: **198/198 passed in 145.95s (0 failures, 0 errors)**.
+
