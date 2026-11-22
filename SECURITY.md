@@ -10,7 +10,7 @@
 ## 1. Security Architecture Principles
 
 The Customer Loyalty Rewards System treats reward points as financial liabilities on the factory's balance sheet. Consequently, the system enforces defense-in-depth principles:
-1. **Zero-Knowledge Cryptographic Tokens:** Physical codes are treated as untrusted user inputs until validated against keyed cryptographic digests.
+1. **Zero-Plaintext-Storage Cryptographic Tokens:** Physical codes are treated as untrusted user inputs until validated against keyed cryptographic digests.
 2. **Strict Single-Use Atomicity:** Concurrency controls guarantee that every generated code can be redeemed exactly once.
 3. **Append-Only Immutable Transaction Ledger:** Wallet balances are strictly auditable through an immutable log of credit and debit transactions with mathematical balance invariant verification.
 4. **Least Privilege & Role Segregation:** Administrative actions are strictly isolated from standard customer permissions.
@@ -60,14 +60,21 @@ The Customer Loyalty Rewards System treats reward points as financial liabilitie
 > 5. **Security Implication:** Even if an adversary obtains a full SQL database dump, they cannot perform offline dictionary attacks to uncover unscanned codes because they lack the `CODE_HMAC_SECRET_KEY` required to verify candidate codes.
 > 6. Plaintext codes exist in memory only during batch creation and export streaming, and are immediately flushed from memory.
 
-### 3.3 Batch Code Generation & Ephemeral Encrypted Manifest Architecture (Post-Phase 5 Audit)
+### 3.3 Batch Code Generation & Ephemeral Encrypted Manifest Architecture (Post-Phase 5 Audit & Cryptographic Hardening)
 - **Pessimistic Concurrency Guard:** The generation service locks the parent `Batch` row via `SELECT ... FOR UPDATE` before capacity validation. This ensures concurrent admin requests cannot over-generate codes beyond `batch.quantity`. In addition, database check constraint `check_batch_generated_count_le_quantity` enforces this invariant at the PostgreSQL engine level.
 - **Why In-Memory Staging was Replaced:** A naive in-memory dictionary (`_pending_exports`) fails in real-world multi-worker environments (requests routed across different Uvicorn workers), loses data permanently on server restart, and destroys generated packaging codes if a network disconnect interrupts the download stream.
-- **AES-256-GCM Encrypted Manifest (`batch_exports`):** Generated plaintext codes and QR payloads are formatted into a packaging CSV manifest and encrypted with authenticated AES-256-GCM using a key derived from `CODE_HMAC_SECRET_KEY` via SHA-256. The ciphertext is stored in the database table `batch_exports`.
-- **Multi-Worker & Restart Resilience:** Any FastAPI worker process can query the database, decrypt the manifest on-the-fly, and stream it to the administrator. Plaintext is NEVER stored on disk or in database columns.
-- **Bounded Download Retries (Interrupted Download Defense):** To prevent catastrophic data loss from dropped TCP connections, the manifest allows up to `max_downloads = 3` attempts within a 24-hour TTL (`expires_at`).
-- **Explicit Finalization & Auto-Purge:** Once 3 downloads occur, the 24-hour TTL expires, or the administrator calls `POST /codes/export/finalize`, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`. Subsequent downloads return HTTP 400 Bad Request.
-- **Audit Logging:** Every packaging export download and finalization emits an immutable `AuditLog` entry capturing the downloading administrator's ID, batch ID, download attempt index, and IP address.
+- **AES-256-GCM Encrypted Manifest (`batch_exports`) with HKDF-SHA256:** Generated plaintext codes and QR payloads are formatted into a packaging CSV manifest and encrypted with authenticated AES-256-GCM using an independent 32-byte encryption key derived via **HKDF-SHA256 (RFC 5869)**:
+  - $\text{PRK} = \text{HKDF-Extract}(\text{salt}=\text{b"FACTORY\_LOYALTY\_MANIFEST\_SALT\_V1"}, \text{IKM}=\text{CODE\_HMAC\_SECRET\_KEY})$
+  - $\text{Key}_{\text{AES}} = \text{HKDF-Expand}(\text{PRK}, \text{info}=\text{b"factory-loyalty-rewards:ephemeral-manifest-aes256gcm:v1"}, \text{length}=32)$
+  - *Domain Separation & Hygiene:* The raw HMAC secret key is never used directly as the AES encryption key.
+  - *Backward Compatibility Fallback:* The decryption routine maintains a graceful fallback (`_derive_legacy_encryption_key`) to decrypt historical manifests encrypted with earlier SHA-256 derivation without data loss.
+- **Multi-Worker & Restart Resilience:** Any FastAPI worker process can query the database, decrypt the manifest on-the-fly, and stream it to the administrator. Plaintext is NEVER stored on disk or in persistent database columns.
+- **Download Attempt Semantics & Bounded Retries (Interrupted Download Defense):**
+  - *Attempt vs. Guaranteed Delivery Distinction:* HTTP streaming responses cannot detect client-side packet delivery or completion without an application-layer client acknowledgement (ACK). Therefore, `download_count` strictly measures *initiated download attempts*.
+  - To prevent catastrophic data loss from dropped TCP connections or interrupted streaming responses, the system preserves the encrypted manifest and in-memory cache across attempts, permitting up to `max_downloads = 3` download attempts within a 24-hour TTL (`expires_at`).
+  - The manifest is NEVER deleted before the configured retry/expiry policy requires it or until explicit finalization.
+- **Explicit Finalization & Auto-Purge:** Once 3 download attempts occur, the 24-hour TTL expires, or the administrator calls `POST /codes/export/finalize`, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`. Subsequent download attempts return HTTP 400 Bad Request.
+- **Audit Logging:** Every packaging export download attempt and finalization emits an immutable `AuditLog` entry capturing the downloading administrator's ID, batch ID, download attempt index, and IP address.
 - **Code Status Invariants & Alias Normalization:**
   - `ACTIVE`: The canonical technical state for an unredeemed ("unclaimed") code available for scanning.
   - `REDEEMED`: The canonical state for an already claimed code.

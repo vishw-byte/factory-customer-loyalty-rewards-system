@@ -79,7 +79,7 @@ Rewards System/
 | **Admin State & Data** | TanStack Query 5+, Axios, Lucide Icons, Recharts | Server cache synchronization, REST networking, and interactive telemetry charts. |
 | **Core Backend API** | Python 3.13+, FastAPI 0.115+, Uvicorn, Pydantic v2 | High-throughput asynchronous ASGI micro-framework with automatic OpenAPI generation. |
 | **Persistence & ORM** | PostgreSQL 15+, SQLAlchemy 2.0+ (Async), Alembic, asyncpg | ACID relational integrity, row-level pessimistic locking (`FOR UPDATE`), and schema versioning. |
-| **Security & Crypto** | Bcrypt (12 rounds), PyJWT (HS256), Keyed HMAC-SHA256, CSPRNG Secrets | Zero-knowledge keyed code hashing, double-spend prevention, progressive rate limiting. |
+| **Security & Crypto** | Bcrypt (12 rounds), PyJWT (HS256), Keyed HMAC-SHA256, CSPRNG Secrets | Zero-plaintext-storage keyed code hashing, double-spend prevention, progressive rate limiting. |
 | **Testing Frameworks** | Pytest 9+, Pytest-asyncio, HTTPX, Flutter Test, React Testing Library | Full-spectrum unit, integration, concurrency, and security testing. |
 
 ---
@@ -195,11 +195,11 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
-| **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 30 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export, revocation tests | **30 passed in 8.10s** |
+| **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 33 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export with HKDF-SHA256 key derivation, bounded retries, revocation tests | **33 passed in 8.01s** |
 | **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
 | **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules | **121 passed in 30.51s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33) | **124 passed in 29.84s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -298,7 +298,7 @@ Batches represent manufacturing production runs for packaging physical boxes wit
 
 ## 8. Secure Product Code Generation & Keyed HMAC Storage Architecture (Phase 5)
 
-Phase 5 introduces the high-entropy, zero-knowledge cryptographic product code generation engine and packaging manifest export pipeline.
+Phase 5 introduces the high-entropy, zero-plaintext-storage cryptographic product code generation engine and packaging manifest export pipeline.
 
 ### 8.1 Cryptographic Entropy & Generator Specification
 - **Algorithm:** Cryptographically Secure Pseudorandom Number Generator (CSPRNG) via Python's standard library `secrets` module (utilizing OS kernel entropy pool `urandom`).
@@ -326,11 +326,13 @@ Phase 5 introduces the high-entropy, zero-knowledge cryptographic product code g
 
 ### 8.4 Ephemeral Encrypted Manifest Export Architecture
 - Plaintext codes cannot be recovered from database HMAC digests after generation.
-- To guarantee **multi-worker reliability**, **server-restart resilience**, and **interrupted download recovery**, the manifest CSV is encrypted using **AES-256-GCM** with a key derived from `CODE_HMAC_SECRET_KEY` and persisted to the `batch_exports` database table.
-- **Bounded Download Retries:** Allows up to `max_downloads = 3` download attempts within a 24-hour TTL (`expires_at`), preventing irreversible data loss if a network drop interrupts file streaming.
+- To guarantee **multi-worker reliability**, **server-restart resilience**, and **interrupted download recovery**, the manifest CSV is encrypted using **AES-256-GCM** with an independent 32-byte key derived from `CODE_HMAC_SECRET_KEY` via **HKDF-SHA256 (RFC 5869)** with explicit domain separation (`salt`, `info`) and persisted to the `batch_exports` database table. A legacy fallback ensures historical manifests decrypt seamlessly.
+- **Download Attempt Semantics & Bounded Retries:**
+  - HTTP streaming responses cannot detect client-side packet reception without an application-layer ACK. Thus, `download_count` measures *initiated download attempts*.
+  - To prevent irreversible data loss if a network drop interrupts file streaming, the system allows up to `max_downloads = 3` download attempts within a 24-hour TTL (`expires_at`), preserving the encrypted manifest and in-memory cache until finalized.
 - **Explicit Finalization:** Administrators can explicitly burn/finalize the manifest at any time via `POST /api/v1/admin/batches/{batch_id}/codes/export/finalize`.
-- **Automatic Ciphertext Scrubbing:** Once 3 downloads occur, 24 hours elapse, or the administrator finalizes, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`.
-- **Audit Logging:** Every packaging export download and finalization records an immutable `AuditLog` entry capturing admin ID, batch ID, attempt number, and client IP.
+- **Automatic Ciphertext Scrubbing:** Once 3 download attempts occur, 24 hours elapse, or the administrator finalizes, the encrypted payload is scrubbed (`encrypted_payload = b""`) and marked `is_finalized = True`.
+- **Audit Logging:** Every packaging export download attempt and finalization records an immutable `AuditLog` entry capturing admin ID, batch ID, attempt number, and client IP.
 
 ### 8.5 Admin Code Management APIs
 

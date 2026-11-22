@@ -29,7 +29,7 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Identified Security Flaw / Edge Case:**
   - *Risk:* If the database is ever compromised via SQL injection or a leaked backup, all unscanned physical codes printed on factory inventory would be exposed in plaintext. Bad actors could bulk-redeem codes before customers even purchase the physical boxes.
 - **Correction & Architectural Resolution:**
-  - Shifted to a **Zero-Knowledge Keyed Hash Design**.
+  - Shifted to a **Zero-Plaintext-Storage Keyed Hash Design**.
   - Plaintext codes exist in application RAM only during the initial generation and export stream for packaging printing.
   - The database only ever persists `HMAC-SHA256(key=CODE_HMAC_SECRET_KEY, msg=normalized_code)`.
   - Reversing the hashes into valid codes is mathematically infeasible ($1.2 \times 10^{24}$ search space).
@@ -241,3 +241,25 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - 30/30 Phase 5 tests passed in 8.10s.
   - Complete backend test suite: **121/121 tests passed in 30.51s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-11: Phase 5 — Cryptographic Key Derivation (HKDF-SHA256), Download Attempt Semantics, and Verification Reconciliation
+- **Date & Timestamp:** 2026-11-22T11:55:00+05:30
+- **Interaction Phase:** Phase 5 Final Targeted Corrections
+- **User Request / Prompt Context:** Perform final targeted corrections for Phase 5:
+  1. Inspect download count increment timing, test interrupted streaming response, clarify that HTTP streaming cannot guarantee client receipt without application-layer ACK, distinguish download attempts from guaranteed completions, and preserve bounded retries without premature deletion.
+  2. Upgrade key derivation in `encryption.py` from raw SHA-256 to HKDF-SHA256 (RFC 5869) with explicit salt and info context, ensuring an independent 32-byte AES key while preserving backward compatibility.
+  3. Reconcile test counts (exact 1:1 mapping of TC-CODE-01 to TC-CODE-33) and replace technically inaccurate "zero-knowledge" terminology with "zero-plaintext-storage".
+- **Identified Flaws & Remediation:**
+  1. *Premature In-Memory Cache Purge on Interrupted Downloads:* In `code_service.py`, `_pending_exports.pop(batch_id, None)` was executing on attempt 1. If streaming failed mid-flight, memory staging was lost before reaching retry limits.
+     - *Fix:* Restricted `.pop()` to execute only when `batch_export.is_finalized` is True.
+  2. *Direct Hash vs. HKDF-SHA256 Key Derivation:* Deriving AES-GCM symmetric keys via direct SHA-256 lacked formal extract-and-expand domain separation.
+     - *Fix:* Implemented HKDF-SHA256 using `HKDF_MANIFEST_SALT = b"FACTORY_LOYALTY_MANIFEST_SALT_V1"` and `HKDF_MANIFEST_INFO = b"factory-loyalty-rewards:ephemeral-manifest-aes256gcm:v1"`. Kept `_derive_legacy_encryption_key()` fallback to decrypt historical manifests without interruption.
+  3. *Terminology Correction:* Corrected "zero-knowledge" to "zero-plaintext-storage" across all documentation.
+- **Verified Outcome:**
+  - Added unit test for HKDF key derivation independence (`test_hkdf_key_derivation_independent_and_distinct`).
+  - Added unit test for legacy decryption fallback (`test_manifest_encryption_legacy_backward_compatibility`).
+  - Added integration test for interrupted export recovery (`test_interrupted_export_attempt_preserves_manifest_for_retry`).
+  - Phase 5 specific tests: **33/33 passed in 8.01s** (`backend/tests/codes/`).
+  - Full backend test suite: **124/124 passed in 29.84s (0 failures, 0 errors)**.

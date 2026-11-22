@@ -137,40 +137,43 @@ The Phase 4 test suite (`backend/tests/products_batches/`) comprises 31 tests ac
 
 ### 3.1.3 Phase 5 Secure Product Code Generation & Keyed HMAC Automated Test Suite
 
-The Phase 5 test suite (`backend/tests/codes/`) comprises 30 tests across cryptographic generation, keyed HMAC hashing, AES-256-GCM encrypted export lifecycle, admin revocation, status aliases, and RBAC:
+The Phase 5 test suite (`backend/tests/codes/`) comprises 33 tests across cryptographic generation, keyed HMAC hashing, HKDF-SHA256 key derivation, AES-256-GCM encrypted export lifecycle, interrupted download recovery, admin revocation, status aliases, and RBAC:
 
 | Test ID | Test File / Function | Scope | Assertion / Verification |
 | :--- | :--- | :--- | :--- |
-| **TC-CODE-01** | `test_generator_hashing.py::test_generate_product_code_format` | Crypto | Produces 19-char `XXXX-XXXX-XXXX-XXXX` format using Crockford Base32 characters only. |
-| **TC-CODE-02** | `test_generator_hashing.py::test_generate_code_entropy_uniqueness` | Crypto | Generates 1,000 codes with zero collisions ($100\%$ uniqueness). |
-| **TC-CODE-03** | `test_generator_hashing.py::test_normalize_code` | Unit | Strips hyphens, whitespace, and lowercases to standard uppercase format. |
-| **TC-CODE-04** | `test_generator_hashing.py::test_is_valid_code_format` | Unit | Accepts valid formatted codes; rejects invalid lengths and ambiguous characters (`0, O, 1, I`). |
-| **TC-CODE-05** | `test_generator_hashing.py::test_generate_serial_number` | Unit | Generates `SN-YYYY-RANDOM` format with high-entropy uppercase characters. |
-| **TC-CODE-06** | `test_generator_hashing.py::test_compute_code_hash_deterministic` | Crypto | Deterministic HMAC-SHA256 returns identical 64-char hex digest for identical codes. |
-| **TC-CODE-07** | `test_generator_hashing.py::test_compute_code_hash_key_dependency` | Crypto | Different HMAC secret keys produce entirely different digests for identical codes. |
-| **TC-CODE-08** | `test_generator_hashing.py::test_compute_code_hash_different_codes` | Crypto | Different codes produce distinct 64-character SHA-256 digests. |
-| **TC-CODE-09** | `test_generator_hashing.py::test_verify_code_hash_constant_time` | Crypto | `verify_code_hash` returns `True` for matching hash and `False` for mismatch in constant time. |
-| **TC-CODE-10** | `test_generator_hashing.py::test_compute_code_hash_empty_key_fallback` | Edge | Fallback to settings HMAC secret when explicit key is None. |
-| **TC-CODE-11** | `test_code_generation_api.py::test_admin_generate_codes_success` | API | Admin generates codes: creates DB records, updates `generated_count`, returns HTTP 201. |
-| **TC-CODE-12** | `test_code_generation_api.py::test_codes_stored_as_hmac_no_plaintext` | Security | DB inspection verifies only `code_hash` hex is stored; plaintext code is not persisted. |
-| **TC-CODE-13** | `test_code_generation_api.py::test_generate_codes_batch_not_found` | API | Non-existent batch ID returns HTTP 404 Not Found. |
-| **TC-CODE-14** | `test_code_generation_api.py::test_generate_codes_exceeding_capacity` | Invariant | Requesting count exceeding remaining batch capacity returns HTTP 400 Bad Request. |
-| **TC-CODE-15** | `test_code_generation_api.py::test_generate_codes_inactive_batch` | Invariant | Generating codes for `VOID` or `EXPIRED` batch returns HTTP 400 Bad Request. |
-| **TC-CODE-16** | `test_code_generation_api.py::test_generate_codes_inactive_product` | Invariant | Generating codes when parent product is deactivated returns HTTP 400 Bad Request. |
-| **TC-CODE-17** | `test_code_generation_api.py::test_generate_codes_zero_or_negative_count` | Validation | Requesting count $\le 0$ returns HTTP 422 Unprocessable Entity. |
-| **TC-CODE-18** | `test_code_generation_api.py::test_secure_export_lifecycle_with_bounded_retries` | API | Admin exports packaging CSV manifest; allows up to 3 downloads to survive network drops; 4th fails (400). |
-| **TC-CODE-19** | `test_code_generation_api.py::test_export_without_generation_rejected` | Security | Export request before generation returns HTTP 400 Bad Request. |
-| **TC-CODE-20** | `test_code_generation_api.py::test_admin_list_codes_pagination_and_masking` | API | Lists batch codes with pagination; safe response never exposes plaintext or digest. |
-| **TC-CODE-21** | `test_code_generation_api.py::test_admin_get_code_details` | API | Fetches single code details by UUID with batch metadata. |
-| **TC-CODE-22** | `test_code_generation_api.py::test_admin_revoke_unclaimed_code` | State | Admin revokes unredeemed code: updates status to `REVOKED`, sets `revoked_at`, logs audit. |
-| **TC-CODE-23** | `test_code_generation_api.py::test_admin_revoke_claimed_code_rejected` | Invariant | Attempting to revoke an already `REDEEMED` code returns HTTP 400 Bad Request. |
-| **TC-CODE-24** | `test_code_generation_api.py::test_customer_denied_code_generation_and_export` | RBAC | Customer accounts receive HTTP 403; unauthenticated requests receive HTTP 401. |
-| **TC-CODE-25** | `test_code_generation_api.py::test_unauthenticated_denied_code_operations` | Security | Unauthenticated requests receive HTTP 401 Unauthorized. |
-| **TC-CODE-26** | `test_generator_hashing.py::test_manifest_encryption_roundtrip` | Crypto | AES-256-GCM encrypts and decrypts packaging CSV manifest with 12-byte nonce. |
-| **TC-CODE-27** | `test_generator_hashing.py::test_manifest_encryption_tamper_detection` | Crypto | Flipping any bit in AES-256-GCM ciphertext raises `InvalidTag` on decryption. |
-| **TC-CODE-28** | `test_code_generation_api.py::test_explicit_finalize_purges_manifest_immediately` | Security | Admin explicitly finalizes manifest via POST `/finalize`; scrubs ciphertext and blocks re-download (400). |
-| **TC-CODE-29** | `test_code_generation_api.py::test_export_creates_audit_log_record` | Audit | Downloading manifest creates immutable `AuditLog` entry with attempt count and IP. |
-| **TC-CODE-30** | `test_code_generation_api.py::test_list_codes_status_filter_aliases_and_validation` | API | Filter by `UNCLAIMED` (maps to `ACTIVE`) and `CLAIMED` (maps to `REDEEMED`); invalid status returns 400. |
+| **TC-CODE-01** | `test_generator_hashing.py::test_crockford_base32_character_set` | Unit | Crockford Base32 alphabet contains exactly 32 chars without ambiguous 0/O/1/I. |
+| **TC-CODE-02** | `test_generator_hashing.py::test_generate_product_code_format_and_entropy` | Crypto | Produces 19-char `XXXX-XXXX-XXXX-XXXX` format with Crockford Base32 charset and 80-bit entropy. |
+| **TC-CODE-03** | `test_generator_hashing.py::test_normalize_code_handles_spaces_and_hyphens` | Unit | Strips hyphens, whitespace, and lowercases to standard uppercase format. |
+| **TC-CODE-04** | `test_generator_hashing.py::test_is_valid_code_format` | Unit | Accepts valid formatted codes; rejects invalid lengths, punctuation, and ambiguous characters (`0, O, 1, I`). |
+| **TC-CODE-05** | `test_generator_hashing.py::test_generate_serial_number` | Unit | Generates `SN-YYYY-RANDOM` format with 7 high-entropy alphanumeric characters. |
+| **TC-CODE-06** | `test_generator_hashing.py::test_compute_code_hash_is_deterministic` | Crypto | Deterministic HMAC-SHA256 returns identical 64-char hex digest for identical codes. |
+| **TC-CODE-07** | `test_generator_hashing.py::test_compute_code_hash_normalizes_before_hashing` | Crypto | Normalizes variations (hyphens, spaces, casing) to identical HMAC digest. |
+| **TC-CODE-08** | `test_generator_hashing.py::test_verify_code_hash_success_and_failure` | Crypto | `verify_code_hash` constant-time verification returns `True` for valid digest and `False` for mismatch. |
+| **TC-CODE-09** | `test_generator_hashing.py::test_keyed_hmac_requires_secret_key` | Crypto | Different HMAC secret keys produce entirely different digests for identical codes. |
+| **TC-CODE-10** | `test_generator_hashing.py::test_uniqueness_over_sample` | Crypto | Generates 1,000 codes with zero collisions ($100\%$ uniqueness). |
+| **TC-CODE-11** | `test_generator_hashing.py::test_manifest_encryption_roundtrip` | Crypto | AES-256-GCM encrypts and decrypts packaging CSV manifest with 12-byte nonce. |
+| **TC-CODE-12** | `test_generator_hashing.py::test_manifest_encryption_tamper_detection` | Crypto | Flipping any bit in AES-256-GCM ciphertext raises `InvalidTag` on decryption. |
+| **TC-CODE-13** | `test_generator_hashing.py::test_hkdf_key_derivation_independent_and_distinct` | Crypto | HKDF-SHA256 derives 32-byte AES key independent and distinct from raw HMAC secret and legacy derivation. |
+| **TC-CODE-14** | `test_generator_hashing.py::test_manifest_encryption_legacy_backward_compatibility` | Crypto | Fallback key derivation ensures manifests encrypted with legacy key still decrypt successfully. |
+| **TC-CODE-15** | `test_code_generation_api.py::test_admin_generate_codes_success` | API | Admin generates codes: creates DB records, updates `generated_count`, stores encrypted export, returns HTTP 201. |
+| **TC-CODE-16** | `test_code_generation_api.py::test_admin_generate_codes_invalid_quantity` | Validation | Requesting count $\le 0$ or exceeding batch remaining capacity returns HTTP 422 or HTTP 400. |
+| **TC-CODE-17** | `test_code_generation_api.py::test_admin_generate_codes_inactive_batch_rejection` | Invariant | Generating codes for `VOID` or `EXPIRED` batch returns HTTP 400 Bad Request. |
+| **TC-CODE-18** | `test_code_generation_api.py::test_admin_generate_codes_inactive_product_rejection` | Invariant | Generating codes when parent product is deactivated returns HTTP 400 Bad Request. |
+| **TC-CODE-19** | `test_code_generation_api.py::test_admin_generate_codes_production_quantity_limit` | Boundary | Generating up to single-request maximum (e.g. 100 codes) succeeds without truncation. |
+| **TC-CODE-20** | `test_code_generation_api.py::test_plaintext_never_stored_in_database` | Security | DB inspection verifies only `code_hash` hex is stored; plaintext code is not persisted (zero-plaintext storage). |
+| **TC-CODE-21** | `test_code_generation_api.py::test_hmac_digest_lookup_and_verification` | Crypto | Verifies code lookup by computing HMAC-SHA256 from candidate code and querying `code_hash`. |
+| **TC-CODE-22** | `test_code_generation_api.py::test_secure_export_lifecycle_with_bounded_retries` | API | Admin exports packaging CSV manifest; tracks initiated download attempts up to 3; 4th attempt returns HTTP 400. |
+| **TC-CODE-23** | `test_code_generation_api.py::test_interrupted_export_attempt_preserves_manifest_for_retry` | Reliability | Incomplete / interrupted download attempt retains encrypted manifest and in-memory cache for retry until finalized. |
+| **TC-CODE-24** | `test_code_generation_api.py::test_explicit_finalize_purges_manifest_immediately` | Security | Admin explicitly finalizes manifest via POST `/finalize`; scrubs ciphertext and blocks re-download (HTTP 400). |
+| **TC-CODE-25** | `test_code_generation_api.py::test_export_creates_audit_log_record` | Audit | Downloading manifest creates immutable `AuditLog` entry with attempt count and IP. |
+| **TC-CODE-26** | `test_code_generation_api.py::test_export_without_generation_rejected` | Security | Export request before generation returns HTTP 400 Bad Request. |
+| **TC-CODE-27** | `test_code_generation_api.py::test_admin_list_codes_pagination_and_masking` | API | Lists batch codes with pagination; safe response never exposes plaintext or digest. |
+| **TC-CODE-28** | `test_code_generation_api.py::test_admin_get_code_details` | API | Fetches single code details by UUID with batch metadata. |
+| **TC-CODE-29** | `test_code_generation_api.py::test_list_codes_status_filter_aliases_and_validation` | API | Filter by `UNCLAIMED` (maps to `ACTIVE`) and `CLAIMED` (maps to `REDEEMED`); invalid status returns HTTP 400. |
+| **TC-CODE-30** | `test_code_generation_api.py::test_admin_revoke_unclaimed_code` | State | Admin revokes unredeemed code: updates status to `REVOKED`, sets `revoked_at`, logs audit. |
+| **TC-CODE-31** | `test_code_generation_api.py::test_admin_revoke_claimed_code_rejected` | Invariant | Attempting to revoke an already `REDEEMED` code returns HTTP 400 Bad Request. |
+| **TC-CODE-32** | `test_code_generation_api.py::test_customer_denied_code_generation_and_export` | RBAC | Customer accounts receive HTTP 403 Forbidden on code generation and export. |
+| **TC-CODE-33** | `test_code_generation_api.py::test_unauthenticated_denied_code_operations` | Security | Unauthenticated requests receive HTTP 401 Unauthorized. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |
