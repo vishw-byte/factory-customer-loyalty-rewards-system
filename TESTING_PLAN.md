@@ -179,7 +179,7 @@ The Phase 5 test suite (`backend/tests/codes/`) comprises 33 tests across crypto
 
 ### 3.1.4 Phase 6 Customer Product Code Claiming & Wallet Integration Automated Test Suite
 
-The Phase 6 test suite (`backend/tests/customer/`) comprises 18 automated integration tests covering the end-to-end customer code redemption lifecycle, atomic Compare-And-Swap (CAS) double-spend prevention, batch points override, append-only wallet transactions, mathematical balance invariant reconciliation, fraud logging, and DoS-immune rate limiting:
+The Phase 6 test suite (`backend/tests/customer/`) comprises 20 automated integration tests covering the end-to-end customer code redemption lifecycle, atomic Compare-And-Swap (CAS) double-spend prevention, customer-scoped idempotent replay, batch points override, append-only wallet transactions, mathematical balance invariant reconciliation, fraud logging persistence through rollbacks, and DoS-immune rate limiting:
 
 | Test ID | Test File / Function | Scope | Assertion / Verification |
 | :--- | :--- | :--- | :--- |
@@ -188,19 +188,21 @@ The Phase 6 test suite (`backend/tests/customer/`) comprises 18 automated integr
 | **TC-CLAIM-03** | `test_code_claiming.py::test_claim_code_normalization` | Input Validation | Input with lowercase, irregular spaces, and hyphens normalizes to Crockford Base32 and redeems successfully. |
 | **TC-CLAIM-04** | `test_code_claiming.py::test_claim_code_invalid_format_rejection` | Security | Malformed/ambiguous code strings return HTTP 400; logs `FraudReason.INVALID_FORMAT` without storing plaintext in `FraudLog`. |
 | **TC-CLAIM-05** | `test_code_claiming.py::test_claim_code_non_existent_rejection` | Fraud | Syntactically valid Crockford Base32 code not in database returns HTTP 404; records `FraudReason.NOT_FOUND`. |
-| **TC-CLAIM-06** | `test_code_claiming.py::test_claim_code_already_redeemed_duplicate_prevention` | Financial | Attempting to redeem an already `REDEEMED` code returns HTTP 409 Conflict; records `FraudReason.ALREADY_CLAIMED`. Points are never issued twice. |
-| **TC-CLAIM-07** | `test_code_claiming.py::test_claim_code_revoked_rejection` | State Invariant | Revoked codes return HTTP 400 Bad Request; records `FraudReason.REVOKED`. |
-| **TC-CLAIM-08** | `test_code_claiming.py::test_claim_code_void_batch_rejection` | State Invariant | Codes belonging to a `VOID` batch return HTTP 400 Bad Request ("not active for redemption"). |
-| **TC-CLAIM-09** | `test_code_claiming.py::test_claim_code_expired_batch_rejection` | State Invariant | Codes from a batch with `expiry_date` in the past return HTTP 400; records `FraudReason.EXPIRED`. |
-| **TC-CLAIM-10** | `test_code_claiming.py::test_claim_code_inactive_product_rejection` | Business Rule | Deactivated parent product blocks redemption with HTTP 400 Bad Request. |
-| **TC-CLAIM-11** | `test_code_claiming.py::test_claim_code_concurrent_race_condition_double_spend` | Concurrency | Rapid competing claims for the exact same code guarantee exactly 1 HTTP 200 and subsequent HTTP 409 Conflict via atomic CAS. |
-| **TC-CLAIM-12** | `test_code_claiming.py::test_claim_code_rate_limit_claim_cooldown_dos_immunity` | DoS Immunity | 5 rapid failed claims trigger 15-minute claim cooldown (HTTP 429). Customer account remains ACTIVE and able to log in, view wallet, and browse rewards. |
-| **TC-CLAIM-13** | `test_code_claiming.py::test_claim_code_rbac_admin_and_unauthenticated_forbidden` | RBAC | Admin role receives HTTP 403 Forbidden ("Customer access required"); anonymous requests receive HTTP 401. |
-| **TC-CLAIM-14** | `test_code_claiming.py::test_claim_code_alias_endpoint_success` | API | Alias endpoint `POST /api/v1/codes/claim` functions identically to `/api/v1/customer/codes/claim`. |
+| **TC-CLAIM-06** | `test_code_claiming.py::test_claim_code_already_redeemed_duplicate_prevention` | Idempotency / Financial | Same customer retrying receives HTTP 200 idempotent confirmation without points duplication; different customer receives HTTP 409 Conflict with `FraudReason.ALREADY_CLAIMED`. |
+| **TC-CLAIM-07** | `test_code_claiming.py::test_fraud_log_persists_on_transaction_rollback` | Reliability | Proves that when a claim fails and rolls back, the `FraudLog` entry survives and is persistently committed in the database. |
+| **TC-CLAIM-08** | `test_code_claiming.py::test_claim_code_revoked_rejection` | State Invariant | Revoked codes return HTTP 400 Bad Request; records `FraudReason.REVOKED`. |
+| **TC-CLAIM-09** | `test_code_claiming.py::test_claim_code_void_batch_rejection` | State Invariant | Codes belonging to a `VOID` batch return HTTP 400 Bad Request ("not active for redemption"). |
+| **TC-CLAIM-10** | `test_code_claiming.py::test_claim_code_expired_batch_rejection` | State Invariant | Codes from a batch with `expiry_date` in the past return HTTP 400; records `FraudReason.EXPIRED`. |
+| **TC-CLAIM-11** | `test_code_claiming.py::test_claim_code_inactive_product_rejection` | Business Rule | Deactivated parent product blocks redemption with HTTP 400 Bad Request. |
+| **TC-CLAIM-12** | `test_code_claiming.py::test_claim_code_concurrent_race_condition_double_spend` | Concurrency | Rapid competing claims for the exact same code guarantee exactly 1 HTTP 200 and subsequent HTTP 409 Conflict via atomic CAS. |
+| **TC-CLAIM-13** | `test_code_claiming.py::test_claim_code_rate_limit_claim_cooldown_dos_immunity` | DoS Immunity | 5 rapid failed claims trigger 15-minute claim cooldown (HTTP 429). Customer account remains ACTIVE and able to log in, view wallet, and browse rewards. |
+| **TC-CLAIM-14** | `test_code_claiming.py::test_claim_code_rbac_admin_and_unauthenticated_forbidden` | RBAC | Admin role receives HTTP 403 Forbidden ("Customer access required"); anonymous requests receive HTTP 401. |
+| **TC-CLAIM-15** | `test_code_claiming.py::test_claim_code_alias_endpoint_success` | API | Alias endpoint `POST /api/v1/codes/claim` functions identically to `/api/v1/customer/codes/claim`. |
 | **TC-WALLET-01** | `test_wallet.py::test_get_wallet_initial_state` | Wallet | Newly registered customer has 0 balance, 0 lifetime earned, 0 lifetime redeemed. |
 | **TC-WALLET-02** | `test_wallet.py::test_get_wallet_transactions_pagination` | Ledger | Pagination (`page`, `page_size`, `total_pages`) orders immutable transaction records newest first with accurate `balance_after`. |
 | **TC-WALLET-03** | `test_wallet.py::test_wallet_financial_invariant_reconciliation` | Invariant | Asserts mathematical financial invariant: $\text{wallet.balance} \equiv \sum \text{wallet\_transactions.amount}$. |
-| **TC-WALLET-04** | `test_wallet.py::test_wallet_rbac_unauthenticated_and_admin` | RBAC | Anonymous access returns HTTP 401; admin access returns HTTP 403. |
+| **TC-WALLET-04** | `test_wallet.py::test_reconcile_wallet_ledger_audit_function` | Financial Audit | Dedicated audit reconciliation function verifies ledger parity and detects invariant violations. |
+| **TC-WALLET-05** | `test_wallet.py::test_wallet_rbac_unauthenticated_and_admin` | RBAC | Anonymous access returns HTTP 401; admin access returns HTTP 403. |
 | **TC-FUNC-05** | Batches | Admin role | `POST /batches` with product ID, qty=5000, valid expiry | Batch created in `PENDING_GENERATION` state. |
 | **TC-FUNC-06** | QR Engine | Batch exists | `POST /batches/{id}/generate` | Generates 5,000 unique CSPRNG Crockford Base32 codes; HMAC-SHA256 digests stored in DB; batch status becomes `ACTIVE`. |
 | **TC-FUNC-07** | Export | Batch generated | `GET /batches/{id}/export` | Streams ZIP archive containing `manifest.csv` and folder of readable QR PNG images. |

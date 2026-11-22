@@ -105,14 +105,15 @@ FOR UPDATE;
 --    - batch.expiry_date >= CURRENT_DATE? If no -> Rollback & return 'Expired'
 --    - customer account active? If no -> Rollback & return 'Account Locked'
 
--- 4. Mark code redeemed
+-- 4. Mark code redeemed via atomic Compare-And-Swap (CAS)
 UPDATE product_codes
 SET status = 'REDEEMED',
     redeemed_by_id = :customer_id,
     redeemed_at = NOW()
-WHERE id = :code_id;
+WHERE id = :code_id AND status = 'ACTIVE';
+-- (If rowcount == 0, another transaction won the race -> rollback & return 409 Conflict)
 
--- 5. Lock customer wallet row
+-- 5. Lock customer wallet row (canonical lock hierarchy: ProductCode -> Wallet -> Batch)
 SELECT id, balance
 FROM wallets
 WHERE customer_id = :customer_id
@@ -131,16 +132,48 @@ INSERT INTO wallet_transactions (
     gen_random_uuid(), :wallet_id, :points_earned, 'CREDIT', 'PRODUCT_CODE', :code_id, :new_balance, NOW()
 );
 
--- 8. Commit transaction
+-- 8. Increment batch claimed count atomically (no coarse row-lock contention on batch)
+UPDATE batches
+SET claimed_count = claimed_count + 1,
+    updated_at = NOW()
+WHERE id = :batch_id;
+
+-- 9. Commit transaction
 COMMIT;
 ```
 
-### 4.2 Handling Race Conditions
+### 4.2 Handling Race Conditions & Canonical Lock Hierarchy
 If two identical scan requests arrive simultaneously (e.g., two devices attempting to claim the same code at $t_0$):
-- **Request A** acquires the row lock (`FOR UPDATE`).
-- **Request B** is blocked until Request A completes.
-- Request A updates status to `REDEEMED` and commits.
-- Request B unblocks, re-reads the row, observes `status == 'REDEEMED'`, terminates immediately, and returns an HTTP 409 Conflict response without altering wallet balances.
+- **Request A** acquires the row lock (`FOR UPDATE`) or executes the atomic CAS `UPDATE ... WHERE id = :code_id AND status = 'ACTIVE'`.
+- **Request B** is blocked or observes `rowcount == 0` upon CAS execution.
+- Request A updates status to `REDEEMED`, credits the wallet, appends the ledger transaction, increments batch claim count, and commits.
+- Request B unblocks, observes `status == 'REDEEMED'`, terminates immediately, records fraud telemetry in an isolated transaction, and returns an HTTP 409 Conflict response without altering wallet balances.
+- **Deadlock Prevention via Canonical Lock Ordering:**
+  To guarantee complete immunity from database deadlocks under high concurrent load across arbitrary users and batches, all claim transactions strictly adhere to the canonical acquisition hierarchy:
+  $$\text{ProductCode (Row Lock / CAS)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)} \longrightarrow \text{Batch (Atomic SQL Increment)}$$
+  Coarse `SELECT ... FOR UPDATE` locks on `Batch` are deliberately avoided so that customers claiming distinct codes from the same 10,000-unit manufacturing batch never serialize behind a shared batch row lock.
+
+### 4.3 Customer-Scoped Claim Idempotency (Mobile Network Reliability)
+In real-world mobile environments, erratic cellular connections frequently cause TCP connection drops after the server has successfully committed a transaction but before the HTTP 200 response reaches the client.
+- **The Problem:** If the mobile client automatically retries `POST /codes/claim`, a naive system treats the re-submitted code as an illegal double-spend attempt, returning HTTP 409 Conflict, logging an `ALREADY_CLAIMED` fraud event, and penalizing the legitimate user with rate-limiting cooldowns.
+- **The Solution:** The claim pipeline implements **customer-scoped claim idempotency**:
+  - When querying `product_codes` by hash, if `code.status == CodeStatus.REDEEMED`:
+    - If `code.redeemed_by_id == customer.id`: The server recognizes a benign network retry by the legitimate owner. It locates the existing `WalletTransaction` for this code and returns **HTTP 200 OK** with `message="Code was already successfully claimed by you..."`, replaying the original points earned and updated wallet balance. Zero additional points are issued, and no fraud alarm is triggered.
+    - If `code.redeemed_by_id != customer.id`: The server recognizes an unauthorized double-claim attempt by a different user. It logs `FraudReason.ALREADY_CLAIMED` to `fraud_logs` in an isolated transaction and raises **HTTP 409 Conflict**.
+
+### 4.4 Fraud Logging Rollback Isolation
+When an invalid or suspicious claim attempt fails (e.g., CAS returns `rowcount == 0`, expired batch, or inactive product), any pending modifications to the primary database session must be discarded:
+- `await db.rollback()` is invoked immediately to release any row locks and discard uncommitted state.
+- The fraud record (`FraudLog`) is then instantiated in the clean session and committed via `await db.commit()`.
+- **Zero Plaintext Storage:** Fraud logging persists only `attempted_code_hash = sha256(raw_input)` for invalid or unparseable inputs, or `compute_code_hash(normalized_code)` for syntactically valid codes. Plaintext product codes are never persisted in fraud logs.
+- Regression tests prove that fraud telemetry records survive transaction rollbacks under all failure branches.
+
+### 4.5 Wallet Ledger Scalability & Asynchronous Reconciliation
+- **High-Frequency Read Model:** High-throughput endpoints (`GET /api/v1/customer/wallet`) read directly from `wallets.balance` in $O(1)$ time. Running an $O(N)$ `SUM(amount)` over the `wallet_transactions` table on every user dashboard refresh creates severe I/O bottlenecks at scale.
+- **Operational Balance Invariant:** Every wallet mutation is accompanied by exactly one immutable `WalletTransaction` row within the same ACID transaction.
+- **Auditing & Reconciliation Helper:** A dedicated administrative audit utility `reconcile_wallet_ledger(db, customer_id)` executes:
+  $$\text{is\_reconciled} = \left(\text{wallet.balance} == \sum \text{wallet\_transactions.amount}\right)$$
+  This function is utilized by automated test suites (`test_reconcile_wallet_ledger_audit_function`) and background reconciliation tasks to verify ledger integrity without impacting operational customer scan throughput.
 
 ---
 

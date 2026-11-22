@@ -43,6 +43,31 @@ async def get_or_create_wallet(db: AsyncSession, customer_id: uuid.UUID) -> Wall
     return wallet
 
 
+async def reconcile_wallet_ledger(
+    db: AsyncSession, customer_id: uuid.UUID
+) -> tuple[bool, int, int]:
+    """
+    Dedicated financial reconciliation helper:
+    Asserts mathematical invariant: wallet.balance == SUM(wallet_transactions.amount)
+    Returns: (is_reconciled, wallet_balance, ledger_sum)
+    """
+    wallet = await get_or_create_wallet(db, customer_id)
+    sum_stmt = select(func.coalesce(func.sum(WalletTransaction.amount), 0)).where(
+        WalletTransaction.wallet_id == wallet.id
+    )
+    sum_res = await db.execute(sum_stmt)
+    ledger_sum = sum_res.scalar_one()
+    is_reconciled = (wallet.balance == ledger_sum)
+    if not is_reconciled:
+        logger.critical(
+            "FINANCIAL INVARIANT VIOLATION for customer %s! wallet.balance=%s != ledger_sum=%s",
+            customer_id,
+            wallet.balance,
+            ledger_sum,
+        )
+    return is_reconciled, wallet.balance, ledger_sum
+
+
 async def get_customer_wallet(db: AsyncSession, customer_id: uuid.UUID) -> WalletResponse:
     """
     Get customer wallet and verify the financial integrity invariant:

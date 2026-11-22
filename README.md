@@ -195,12 +195,12 @@ flutter run
 
 | Subsystem | Tool / Framework | Verification Performed | Result |
 | :--- | :--- | :--- | :--- |
-| **Backend (Phase 6 Customer Code Claiming & Wallet)** | Pytest 9.2 + aiosqlite | 18 customer code claiming, atomic CAS redemption, batch points override, rate limit claim cooldown, DoS immunity, fraud telemetry, wallet ledger reconciliation | **18 passed in 7.99s** |
+| **Backend (Phase 6 Customer Code Claiming & Wallet)** | Pytest 9.2 + aiosqlite | 20 customer code claiming, atomic CAS redemption, customer idempotency, batch points override, lock ordering, rate limit claim cooldown, DoS immunity, fraud telemetry, wallet ledger reconciliation | **20 passed in 9.16s** |
 | **Backend (Phase 5 Secure Code Gen)** | Pytest 9.2 + aiosqlite | 33 code generation, 80-bit CSPRNG, keyed HMAC-SHA256, AES-256-GCM encrypted export with HKDF-SHA256 key derivation, bounded retries, revocation tests | **33 passed in 8.01s** |
 | **Backend (Phase 4 Products & Batches)** | Pytest 9.2 + aiosqlite | Admin Product CRUD, unique SKU, search, status toggle, Batch scheduling, date invariants, state transitions, safe deletion | **31 passed in 4.96s** |
 | **Backend (Phase 3 Auth & RBAC)** | Pytest 9.2 + aiosqlite | Security unit tests (22) + Auth API integration tests (22) covering JWT, bcrypt, refresh rotation, rate limiting, and RBAC | **44 passed in 7.70s** |
 | **Backend (Models & DB)** | Pytest 9.2 + aiosqlite | 10 SQLAlchemy 2.0 Domain Models, Check Constraints, CRUD, Uniqueness, Async Session Lifecycle | **16 passed in 0.25s (99% coverage)** |
-| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 18) | **142 passed in 38.01s** |
+| **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 20) | **144 passed in 39.21s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
 | **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
@@ -374,8 +374,8 @@ Phase 5 introduces the high-entropy, zero-plaintext-storage cryptographic produc
 ## 10. Current Phase Status
 
 > [!NOTE]
-> **Phase 6 (Customer Product Code Claiming & Wallet Integration): COMPLETE & VERIFIED.**
-> Complete customer product code claiming (`POST /api/v1/customer/codes/claim`), wallet overview (`GET /api/v1/customer/wallet`), and paginated immutable transaction ledger history (`GET /api/v1/customer/wallet/transactions`) have been implemented and verified. Features atomic Compare-And-Swap (CAS) redemption, row locking, batch points override, append-only ledger invariant verification ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$), fraud telemetry (`FraudLog`), and DoS-immune endpoint-scoped rate limiting. Verified with 18 automated tests (**142 total repository tests passing in 38.01s**).
+> **Phase 6 (Customer Product Code Claiming & Wallet Integration): COMPLETE & AUDITED.**
+> Complete customer product code claiming (`POST /api/v1/customer/codes/claim`), wallet overview (`GET /api/v1/customer/wallet`), and paginated immutable transaction ledger history (`GET /api/v1/customer/wallet/transactions`) have been implemented, audited, and verified. Features atomic Compare-And-Swap (CAS) redemption, canonical lock ordering (`ProductCode` -> `Wallet` -> `Batch`), customer-scoped claim idempotency for network drop resilience, batch points override, append-only ledger invariant verification ($\text{wallet.balance} \equiv \sum \text{transactions.amount}$), dedicated audit reconciliation helper (`reconcile_wallet_ledger`), fraud telemetry (`FraudLog`) surviving rollbacks, and DoS-immune endpoint-scoped rate limiting. Verified with 20 automated tests (**144 total repository tests passing in 39.21s**).
 
 ---
 
@@ -390,17 +390,20 @@ Phase 6 implements the core financial transaction pipeline enabling retail custo
   SET status = 'REDEEMED', redeemed_by_id = :customer_id, redeemed_at = NOW()
   WHERE id = :code_id AND status = 'ACTIVE';
   ```
-- If another concurrent transaction commits first, `rowcount == 0` triggers an immediate rollback and returns **HTTP 409 Conflict** (`This product code has already been redeemed.`), guaranteeing zero duplicate points issuance.
+- If another concurrent transaction commits first, `rowcount == 0` triggers an immediate rollback, records isolated fraud telemetry, and returns **HTTP 409 Conflict** (`This product code has already been redeemed.`), guaranteeing zero duplicate points issuance.
+- **Canonical Lock Ordering:** To eliminate deadlock risk, operations acquire locks in strict sequence: `ProductCode` (Row Lock / CAS) $\rightarrow$ `Wallet` (Row Lock `FOR UPDATE`) $\rightarrow$ `Batch` (Atomic SQL Increment `claimed_count = claimed_count + 1`).
 
-### 11.2 Append-Only Wallet Ledger & Financial Invariant
+### 11.2 Customer-Scoped Claim Idempotency (Mobile Network Drops)
+- Erratic mobile networks often drop connections after transaction commit. If a customer's device retries `POST /codes/claim` with a code already redeemed by that **same customer**, the system returns **HTTP 200 OK** with the original claim receipt without duplicating wallet points or triggering fraud cooldowns. Re-claiming by a different customer returns **HTTP 409 Conflict** and logs fraud telemetry.
+
+### 11.3 Append-Only Wallet Ledger & Financial Invariants
 - Every successful code redemption atomically updates the customer's wallet and appends an immutable `WalletTransaction` row:
   - `amount`: Positive integer points credited (`batch.points_override` if set, else `product.default_points`).
   - `transaction_type`: `CREDIT`
   - `reference_type`: `PRODUCT_CODE`
   - `reference_id`: `product_code.id`
   - `balance_after`: Exact running wallet snapshot after crediting.
-- **Mathematical Invariant:** Reconciled on every wallet inspection:
-  $$\text{wallet.balance} \equiv \sum_{i} \text{wallet\_transactions.amount}_i$$
+- **Scalability Model:** Operational endpoints read `wallets.balance` in $O(1)$ time. An asynchronous/audit reconciliation helper `reconcile_wallet_ledger(db, customer_id)` verifies ledger parity $\text{wallet.balance} \equiv \sum \text{transactions.amount}$ during administrative sweeps and automated tests without creating read-model bottlenecks.
 
 ### 11.3 Rate Limiting & DoS-Immune Design
 - **IP Level:** Maximum 10 code claim attempts per minute per IP address (`claim_code_ip: (10, 60)`).

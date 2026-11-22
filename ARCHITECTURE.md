@@ -279,11 +279,19 @@ erDiagram
 2. **Pessimistic Concurrency & Non-Negative Balances:**
    - `wallets.balance >= 0`: Check constraint at the database schema level ensures no race condition can ever make a wallet balance negative.
    - `rewards.stock_quantity >= 0`: Check constraint ensures stock cannot be oversold.
-3. **Append-Only Transaction Ledger & Audit Invariant:**
+3. **Append-Only Transaction Ledger & Scalability Model:**
    - The `wallet_transactions` table is strictly append-only. No `UPDATE` or `DELETE` operations are permitted on this table by the application ORM.
-   - Mathematical invariant:
+   - **Scalability Architecture ($O(1)$ Reads vs. $O(N)$ Audit Scans):** Operational endpoints (`GET /api/v1/customer/wallet`) read directly from `wallets.balance` in $O(1)$ time, avoiding costly full-table $O(N)$ ledger aggregations on high-frequency customer views.
+   - **Reconciliation Audit Invariant:**
      $$\text{wallets.balance} \equiv \sum_{\text{txn} \in \text{transactions}} \text{txn.amount}$$
-   - Scheduled and on-demand audit scripts recalculate the sum of transactions and verify parity with `wallets.balance`. Any discrepancy triggers an immediate administrative security alarm.
+   - Scheduled and on-demand audit scripts (`reconcile_wallet_ledger(db, customer_id)`) verify parity and trigger security alarms on discrepancy.
+4. **Canonical Lock Hierarchy & CAS State Transitions:**
+   - To eliminate database deadlocks under high concurrency across arbitrary customers and manufacturing batches, claim transactions strictly observe the canonical lock hierarchy:
+     $$\text{ProductCode (Row Lock / CAS)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)} \longrightarrow \text{Batch (Atomic SQL Increment)}$$
+   - Atomic Compare-And-Swap (CAS) update `WHERE id = :id AND status = 'ACTIVE'` ensures exactly one concurrent claimant succeeds.
+   - Coarse `SELECT ... FOR UPDATE` locks on `Batch` are avoided via atomic increment `UPDATE batches SET claimed_count = claimed_count + 1 WHERE id = :id`.
+5. **Customer-Scoped Claim Idempotency:**
+   - Network interruptions during mobile scanning can drop HTTP responses after successful commit. If the same customer retries claiming their own previously redeemed code, the system replays the original claim receipt with **HTTP 200 OK** without altering wallet balances or logging false fraud alerts. Unauthorized third-party redemption attempts are rejected with **HTTP 409 Conflict** and recorded in `fraud_logs`.
 
 ---
 

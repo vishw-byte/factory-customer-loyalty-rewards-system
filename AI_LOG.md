@@ -292,3 +292,25 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - 18/18 Phase 6 customer tests passed in 7.99s.
   - Complete backend test suite: **142/142 tests passed in 38.01s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-13: Phase 6 — Focused Post-Implementation Security & Financial Systems Audit
+- **Date & Timestamp:** 2026-11-22T12:35:00+05:30
+- **Interaction Phase:** Post-Phase 6 Security & Financial Systems Audit
+- **User Request / Prompt Context:** Perform a focused post-implementation security and financial systems audit of Phase 6: Customer Product Code Claiming and Wallet Integration. Investigate four key areas: (1) Fraud Logging and Transaction Rollback isolation, (2) Wallet Ledger Integrity, signed amounts, non-negative checks, read-model scalability ($O(1)$ vs $O(N)$), and dedicated audit reconciliation, (3) Customer-scoped claim idempotency on dropped mobile network connections, and (4) PostgreSQL Concurrency, row locking, canonical lock hierarchy (`ProductCode` -> `Wallet` -> `Batch`), and honest documentation of SQLite test limitations. Do not start Phase 7.
+- **Genuine Vulnerabilities & Architecture Gaps Identified During Audit:**
+  1. *Mobile Network Drop & False Fraud Triggers:* When flaky mobile connections drop an HTTP response after the server has already committed a claim, the mobile app naturally retries the request. The initial implementation treated all already-redeemed attempts as hostile, returning HTTP 409 Conflict, logging an `ALREADY_CLAIMED` fraud event, and penalizing the legitimate user with rate-limiting cooldowns.
+  2. *Batch Contention Bottleneck on High Concurrent Scans:* Claim transactions originally acquired a coarse row lock (`SELECT ... FOR UPDATE`) on the `Batch` entity. When multiple customers simultaneously claimed different valid codes from the same 10,000-unit production batch, they serialized unnecessarily behind the batch row lock, creating severe transaction throughput bottlenecks and increasing deadlock potential.
+  3. *Unscalable Full-Ledger Scan on Customer Dashboard Reads:* Running an $O(N)$ `SUM(amount)` over the `wallet_transactions` table on high-frequency `GET /api/v1/customer/wallet` requests introduces unscalable database I/O degradation as transaction volume grows into millions of rows.
+  4. *Fraud Log Isolation upon Rollback:* In transactional failure branches (e.g. CAS returns `rowcount == 0`), calling `db.rollback()` must clean the active transaction state before an isolated fraud record can be persisted, guaranteeing failed attempts are logged while keeping successful redemptions atomic.
+- **Corrections & Hardening Implemented:**
+  1. *Customer-Scoped Claim Idempotency:* In `claim_service.py`, if a code's status is `REDEEMED` and `code.redeemed_by_id == customer.id`, the endpoint looks up the existing `WalletTransaction` and returns HTTP 200 with `message="Code was already successfully claimed by you..."`, replaying the original points earned and updated wallet balance without duplicating points or logging fraud. If `code.redeemed_by_id != customer.id`, it raises HTTP 409 Conflict and records an `ALREADY_CLAIMED` fraud event in an isolated transaction.
+  2. *Canonical Lock Ordering & Atomic Increment:* Replaced coarse `SELECT ... FOR UPDATE` on `Batch` with atomic SQL increment `UPDATE batches SET claimed_count = claimed_count + 1 WHERE id = :id`. Codified strict canonical lock hierarchy:
+     $$\text{ProductCode (Row Lock / CAS)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)} \longrightarrow \text{Batch (Atomic SQL Increment)}$$
+  3. *Scalable Read-Model & Audit Reconciliation Function:* Documented $O(1)$ `wallets.balance` as the operational read model. Added `reconcile_wallet_ledger(db, customer_id)` in `wallet_service.py` as a dedicated financial audit tool that verifies mathematical ledger parity without impacting consumer read performance.
+  4. *Fraud Logging Rollback Safety:* Structured rollback boundaries so that `await db.rollback()` clears uncommitted mutations before logging fraud, accompanied by regression test `test_fraud_log_persists_on_transaction_rollback`.
+  5. *Test Suite Expansion:* Added `TC-CLAIM-14`, `TC-CLAIM-15`, and `TC-WALLET-05` to verify idempotent replay, fraud rollback persistence, and ledger reconciliation. Updated `TESTING_PLAN.md` with all 20 Phase 6 test cases.
+- **Verified Outcome:**
+  - Customer test suite: **20/20 passed in 9.16s** (`backend/tests/customer/`).
+  - Full backend test suite: **144/144 passed in 39.21s (0 failures, 0 errors)**.

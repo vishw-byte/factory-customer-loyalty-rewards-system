@@ -129,6 +129,25 @@ async def test_wallet_financial_invariant_reconciliation(
 
 
 @pytest.mark.asyncio
+async def test_reconcile_wallet_ledger_audit_function(
+    client: AsyncClient,
+    customer_headers: dict[str, str],
+    customer_user: User,
+    active_batch: Batch,
+    db_session: AsyncSession,
+):
+    """Verify dedicated audit reconciliation function detects integrity and returns status."""
+    from app.services.wallet_service import reconcile_wallet_ledger
+
+    await _generate_and_claim_codes(
+        client, db_session, active_batch, customer_user, customer_headers, count=2
+    )
+    is_reconciled, balance, ledger_sum = await reconcile_wallet_ledger(db_session, customer_user.id)
+    assert is_reconciled is True
+    assert balance == ledger_sum == 200
+
+
+@pytest.mark.asyncio
 async def test_wallet_rbac_unauthenticated_and_admin(
     client: AsyncClient,
     admin_headers: dict[str, str],

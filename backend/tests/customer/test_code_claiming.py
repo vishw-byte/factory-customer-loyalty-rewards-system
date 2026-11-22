@@ -216,7 +216,12 @@ async def test_claim_code_already_redeemed_duplicate_prevention(
     active_batch: Batch,
     db_session: AsyncSession,
 ):
-    """Attempting to claim an already redeemed code returns HTTP 409 Conflict."""
+    """
+    Idempotent replay & cross-customer conflict prevention:
+    1. First claim succeeds (HTTP 200).
+    2. Same customer retrying receives HTTP 200 idempotent confirmation without points duplication.
+    3. Different customer attempting to claim receives HTTP 409 Conflict and logs fraud.
+    """
     serial, plain_code = await _generate_single_code(db_session, active_batch, customer_user)
 
     # First claim succeeds
@@ -226,30 +231,79 @@ async def test_claim_code_already_redeemed_duplicate_prevention(
         headers=customer_headers,
     )
     assert resp1.status_code == 200
+    data1 = resp1.json()
+    txn_ref = data1["transaction_reference"]
 
-    # Same customer claims again -> 409 Conflict
+    # Same customer retries -> Idempotent HTTP 200 replay with original receipt
     resp2 = await client.post(
         CLAIM_URL,
         json={"product_code": plain_code},
         headers=customer_headers,
     )
-    assert resp2.status_code == 409
-    assert "already been redeemed" in resp2.json()["detail"].lower()
+    assert resp2.status_code == 200
+    data2 = resp2.json()
+    assert data2["success"] is True
+    assert data2["updated_balance"] == 100  # Points NOT doubled
+    assert data2["transaction_reference"] == txn_ref
+    assert "already" in data2["message"].lower()
 
-    # Different customer claims same code -> 409 Conflict
+    # Verify only 1 transaction created in DB
+    txns_res = await db_session.execute(
+        select(WalletTransaction).where(WalletTransaction.reference_type == ReferenceType.PRODUCT_CODE)
+    )
+    assert len(txns_res.scalars().all()) == 1
+
+    # Different customer claims same code -> HTTP 409 Conflict (genuine double-spend attempt)
     resp3 = await client.post(
         CLAIM_URL,
         json={"product_code": plain_code},
         headers=second_customer_headers,
     )
     assert resp3.status_code == 409
+    assert "already been redeemed" in resp3.json()["detail"].lower()
 
-    # Verify fraud logs recorded
+    # Verify fraud log recorded for the cross-customer attempt
     fraud_res = await db_session.execute(
         select(FraudLog).where(FraudLog.failure_reason == FraudReason.ALREADY_CLAIMED)
     )
     frauds = fraud_res.scalars().all()
-    assert len(frauds) == 2
+    assert len(frauds) == 1
+    assert frauds[0].customer_id == second_customer_user.id
+
+
+@pytest.mark.asyncio
+async def test_fraud_log_persists_on_transaction_rollback(
+    client: AsyncClient,
+    customer_headers: dict[str, str],
+    customer_user: User,
+    active_batch: Batch,
+    db_session: AsyncSession,
+):
+    """
+    Regression Test (Area 1 Audit):
+    Verify that when a claim fails and rolls back, the FraudLog record survives and is persistently committed.
+    """
+    # Attempt claiming an invalid code format
+    bad_code = "MALFORMED-FORMAT"
+    resp = await client.post(
+        CLAIM_URL,
+        json={"product_code": bad_code},
+        headers=customer_headers,
+    )
+    assert resp.status_code == 400
+
+    # Assert fraud log was committed and is queryable in a fresh DB query
+    fraud_res = await db_session.execute(
+        select(FraudLog).where(
+            FraudLog.customer_id == customer_user.id,
+            FraudLog.failure_reason == FraudReason.INVALID_FORMAT,
+        )
+    )
+    fraud = fraud_res.scalar_one_or_none()
+    assert fraud is not None
+    assert fraud.ip_address is not None
+    assert len(fraud.attempted_code_hash) == 64
+    assert bad_code not in fraud.attempted_code_hash
 
 
 @pytest.mark.asyncio
