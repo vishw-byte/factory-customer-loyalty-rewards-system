@@ -23,6 +23,9 @@ class FraudReason(str, Enum):
     ALREADY_CLAIMED = "ALREADY_CLAIMED"
     EXPIRED = "EXPIRED"
     RATE_LIMIT = "RATE_LIMIT"
+    REVOKED = "REVOKED"
+    INVALID_FORMAT = "INVALID_FORMAT"
+    INACTIVE_BATCH = "INACTIVE_BATCH"
 
 
 class FraudSeverity(str, Enum):

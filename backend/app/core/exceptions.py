@@ -54,10 +54,11 @@ class DuplicateEmailException(HTTPException):
 class RateLimitException(HTTPException):
     """Raised when a client has exceeded the endpoint rate limit."""
 
-    def __init__(self, retry_after: int = 60) -> None:
+    def __init__(self, retry_after: int = 60, detail: str = None) -> None:
+        message = detail or f"Too many requests. Please retry after {retry_after} seconds."
         super().__init__(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Too many requests. Please retry after {retry_after} seconds.",
+            detail=message,
             headers={"Retry-After": str(retry_after)},
         )
 
