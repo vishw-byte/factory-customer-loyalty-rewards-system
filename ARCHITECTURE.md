@@ -566,3 +566,49 @@ sequenceDiagram
 - **Strict Invariants without Silent Clamping:** In `_execute_redemption_refund`, silent clamping expressions (`max(0, ...)`) are replaced with explicit pre-condition checks (`wallet.lifetime_redeemed >= points_to_refund`, `reward.redeemed_count >= 1`). Any invariant violation raises `BadRequestException` and aborts transaction atomically.
 - **Fulfillment Fields:** Persists `tracking_number` (max 255 chars, allowed exclusively on `SHIPPED`) and `rejection_reason` (mandatory on `REJECTED`) to `redemptions`.
 - **PostgreSQL Concurrency Status & Test Reality:** The codebase employs canonical `with_for_update()` lock ordering (`Redemption -> Reward -> Wallet`). In the automated test harness, tests run hermetically against SQLite using `aiosqlite`, where row locks fall back to SQLite table/file locking. Concurrency invariants are fundamentally guaranteed by PostgreSQL check constraints and unique indexes, pending deployment in live multi-worker PostgreSQL staging.
+
+---
+
+## 8. Customer Mobile Application Architecture (Phase 9)
+
+The customer-facing mobile client (`frontend_mobile`) is built with Flutter and Dart, organized around a **feature-first clean architecture** pattern.
+
+```
+frontend_mobile/lib/
+├── core/
+│   ├── config/app_config.dart          # Environment variables & constants
+│   ├── constants/                      # AppColors, ApiEndpoints
+│   ├── network/                        # DioClient, AuthInterceptor, ApiError
+│   ├── router/                         # AppRouter (GoRouter), MainScaffold
+│   ├── storage/                        # SecureStorageService (FlutterSecureStorage)
+│   ├── theme/                          # Material 3 industrial dark theme
+│   ├── utils/                          # CodeFormatter, UuidGenerator, DateFormatter
+│   └── widgets/                        # Shared UI primitives
+└── features/
+    ├── auth/                           # Registration, Login, AuthController & Repo
+    ├── code_claim/                     # Camera QR Scanner, Manual Claim, Rate-limit timer
+    ├── home/                           # Dashboard, Hero points banner, Quick actions
+    ├── profile/                        # User profile, Session management, Logout
+    ├── redemptions/                    # Order history, Fulfillment timeline, Cancellation
+    ├── rewards/                        # Rewards catalog, Stock checks, RedeemModal (Idempotency)
+    └── wallet/                         # Ledger transaction feed, Filter chips, Metrics
+```
+
+### 8.1 State Management (Riverpod)
+- **StateNotifier & StateNotifierProvider:** Manages state transitions for complex asynchronous workflows (`AuthController`, `ClaimController`).
+- **FutureProvider / Provider:** Efficient caching, declarative dependencies, and auto-disposal for backend data feeds (`walletProvider`, `rewardsListProvider`, `customerRedemptionsProvider`).
+- **Reactive Updates:** Claiming a code or cancelling a redemption invalidates related providers (`walletProvider`, `customerRedemptionsProvider`, `homeBalanceProvider`), triggering instant seamless UI updates without manual re-fetching.
+
+### 8.2 Declarative Navigation & Guards (GoRouter)
+- **ShellRoute / StatefulShellRoute:** Maintains stateful bottom navigation across primary tabs (`Home`, `Scan`, `Wallet`, `Rewards`).
+- **Auth Guard Listener:** The router listens to `authControllerProvider`. Unauthenticated requests to protected screens automatically redirect to `/login`. Once authenticated, users are routed to `/home`.
+
+### 8.3 Network Layer & Automated Token Rotation (Dio)
+- **Interceptors:** `AuthInterceptor` injects the `Authorization: Bearer <access_token>` header on every authenticated API call.
+- **Queued 401 Recovery:** If an API call fails with HTTP 401, the interceptor locks subsequent requests, calls `POST /api/v1/auth/refresh` with the stored refresh token, updates both tokens in `FlutterSecureStorage`, and retries the original request seamlessly.
+- **Token Invalidation:** If refresh fails or token reuse is detected, the interceptor purges stored credentials and triggers a clean transition to `AuthUnauthenticated`.
+
+### 8.4 Idempotency Key & Code Normalization Architecture
+- **Client Idempotency Key:** For redemptions (`POST /api/v1/customer/rewards/{id}/redeem`), the mobile app creates a CSPRNG RFC 4122 v4 UUID upon modal presentation. This key is retained in modal state and re-sent across network retries, preventing double-spend race conditions.
+- **Crockford Base32 Normalization:** Product codes scanned or typed by users are processed through `CodeFormatter.normalize()`, converting lowercase to uppercase, mapping `I`/`L` $\rightarrow$ `1`, `O` $\rightarrow$ `0`, and stripping spaces and hyphens before reaching the API layer.
+

@@ -411,3 +411,43 @@ This document maintains a transparent, chronologically ordered record of signifi
   - Fulfillment suite: **24/24 passed in 30.74s** (`backend/tests/fulfillment/`).
   - Full project test suite: **198/198 passed in 145.95s (0 failures, 0 errors)**.
 
+---
+
+### Entry AI-LOG-18: Phase 9 — Customer Mobile Application (Flutter)
+- **Date & Timestamp:** 2026-11-22T23:00:00+05:30
+- **Interaction Phase:** Phase 9 (Customer Mobile Application)
+- **User Request / Context:** Build a complete, production-oriented Flutter customer mobile application connecting to the FastAPI backend. Required capabilities include:
+  1. Customer registration and login with secure token storage.
+  2. Loyalty points and wallet balance with append-only ledger feed.
+  3. Camera QR/barcode scanning with confirmation modal.
+  4. Manual 16-character Crockford Base32 product code entry with normalization.
+  5. Code claiming with in-flight race prevention and HTTP 429 cooldown timer.
+  6. Browse rewards catalog with stock indicators.
+  7. Redeem rewards with client UUIDv4 `Idempotency-Key` and physical shipping address validation ($\ge 10$ characters).
+  8. View redemption order history, fulfillment timeline, and tracking number.
+  9. Cancel eligible `PENDING` orders with atomic point refund.
+  10. Secure logout with token purging.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *Flutter 3.41+ CardTheme vs CardThemeData API Change:* In Flutter 3.41+, assigning `CardTheme(...)` to `ThemeData.cardTheme` raises `The argument type 'CardTheme' can't be assigned to the parameter type 'CardThemeData?'`. Corrected by specifying `CardThemeData(...)` in `frontend_mobile/lib/core/theme/app_theme.dart`.
+  2. *Relative Import Resolution in Rewards Presentation:* `reward_detail_screen.dart` and `rewards_catalog_screen.dart` used `'../rewards_controller.dart'` instead of sibling `'rewards_controller.dart'`, causing `uri_does_not_exist` during static analysis. Corrected import paths to relative sibling.
+  3. *Case Sensitivity in CodeFormatter URL Parsing:* In `CodeFormatter.normalize()`, the raw input string was prematurely uppercased (`cleaned = raw.trim().toUpperCase()`) prior to URL inspection. As a result, `cleaned.startsWith('https://')` evaluated to `false` because the scheme was `'HTTPS://'`, and URL query parameter extraction failed on lowercase `'code'`. Corrected by retaining the original string for URL inspection, using case-insensitive scheme matching (`cleaned.toLowerCase().startsWith('https://')`), and matching query parameters case-insensitively.
+  4. *Async Gap BuildContext Usage in Scanner Modal:* In `scanner_screen.dart`, calling `Navigator.of(modalContext).pop()` across an `await` boundary triggered `use_build_context_synchronously`. Resolved by capturing `NavigatorState nav = Navigator.of(modalContext)` prior to the asynchronous claim call.
+  5. *Unmocked Platform Channel in Widget Smoke Test:* In `smoke_test.dart`, launching `FactoryRewardsApp` without provider overrides caused `SecureStorageService` to invoke the native platform channel for `flutter_secure_storage`. In the headless test environment, this call remained unsettled, causing `tester.pumpAndSettle()` to time out while rendering `CircularProgressIndicator`. Corrected by overriding `authRepositoryProvider` with a mock repository returning a settled session state.
+- **Implementation Deliverables:**
+  - `frontend_mobile/lib/core/`: `AppConfig`, `AppColors`, `ApiEndpoints`, `AppTheme`, `DioClient`, `AuthInterceptor`, `ApiError`, `SecureStorageService`, `CodeFormatter`, `UuidGenerator`, `DateFormatter`, `MainScaffold`, `AppRouter`, and shared UI widgets (`PrimaryButton`, `AppTextField`, `PointsBadge`, `StatusBadge`, `TransactionTile`, etc.).
+  - `frontend_mobile/lib/features/auth/`: `UserModel`, `TokenModel`, `AuthState`, `AuthRepository`, `AuthController`, `LoginScreen`, `RegisterScreen`.
+  - `frontend_mobile/lib/features/home/`: `HomeScreen`, `HomeController`, balance banner, quick actions.
+  - `frontend_mobile/lib/features/code_claim/`: `ClaimResult`, `ClaimRepository`, `ClaimController`, `ScannerScreen`, `ManualClaimScreen`, `ClaimResultDialog`.
+  - `frontend_mobile/lib/features/wallet/`: `WalletModel`, `WalletTransactionModel`, `WalletRepository`, `WalletController`, `WalletScreen`.
+  - `frontend_mobile/lib/features/rewards/`: `RewardModel`, `RedemptionResult`, `RewardsRepository`, `RewardsController`, `RewardCard`, `RedeemModal`, `RewardsCatalogScreen`, `RewardDetailScreen`.
+  - `frontend_mobile/lib/features/redemptions/`: `RedemptionItemModel`, `RedemptionDetailModel`, `RedemptionsRepository`, `RedemptionsController`, `RedemptionsHistoryScreen`, `RedemptionDetailScreen`.
+  - `frontend_mobile/lib/features/profile/`: `ProfileScreen`.
+  - `frontend_mobile/lib/app.dart` & `main.dart`: Wired to `FactoryRewardsApp` with ProviderScope.
+  - `frontend_mobile/.env.example`: Template for mobile environment configuration.
+  - `frontend_mobile/test/`: 30 automated unit, controller, and widget tests.
+- **Verified Outcome:**
+  - Flutter Analysis: **`flutter analyze` reports 0 issues found**.
+  - Mobile Test Suite: **`flutter test` reports 30/30 passed in 8s**.
+  - Backend Regression: **Pytest reports 198/198 passed in 67.72s (0 failures, 0 errors)**.
+
+

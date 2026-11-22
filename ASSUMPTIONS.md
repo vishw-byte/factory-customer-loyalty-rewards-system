@@ -1,4 +1,4 @@
-﻿# Business & Technical Assumptions (ASSUMPTIONS.md)
+# Business & Technical Assumptions (ASSUMPTIONS.md)
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.1.0

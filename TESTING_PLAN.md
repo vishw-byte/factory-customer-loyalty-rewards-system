@@ -343,3 +343,24 @@ sequenceDiagram
 2. **Concurrency Verification:** Zero double-spend occurrences in 50 parallel execution threads (`TC-SEC-01`).
 3. **Ledger Reconciliation:** Invariant check $\text{wallets.balance} \equiv \sum \text{transactions.amount}$ passes across all simulated accounts.
 4. **Code Coverage Target:** $> 85\%$ backend line coverage on core business logic (`services/` and `core/`).
+5. **Mobile Test Suite:** 100% test pass rate across unit, controller, and widget test cases (`flutter test frontend_mobile`).
+
+---
+
+## 5. Phase 9 Mobile Customer Application Test Suite
+
+The mobile test suite runs under `flutter_test` with `mocktail` for dependency isolation, covering models, formatters, state controllers, and UI widgets:
+
+| Test Group | Test File | Scenarios Verified | Status |
+| :--- | :--- | :--- | :--- |
+| **Code Normalization** | `test/core/code_formatter_test.dart` | Normalizes case, removes hyphens/spaces, replaces ambiguous chars (`I`/`L` $\rightarrow$ `1`, `O` $\rightarrow$ `0`), extracts code from QR URL query and path, validates 16-char Crockford Base32, formats chunk display (`XXXX-XXXX-XXXX-XXXX`). | **5 passed** |
+| **UUID v4 Generator** | `test/core/uuid_generator_test.dart` | Validates RFC 4122 v4 compliance with regex, generates 1,000 unique UUIDs with zero collisions using CSPRNG. | **2 passed** |
+| **Authentication** | `test/features/auth/auth_test.dart` | Session restoration on launch, unauthenticated fallback, login success with state update, login error handling, secure logout. | **5 passed** |
+| **Code Claiming** | `test/features/code_claim/claim_test.dart` | Pre-submission format check, successful claim response, HTTP 409 conflict mapping, HTTP 429 rate limit security cooldown timer activation. | **4 passed** |
+| **Wallet & Ledger** | `test/features/wallet/wallet_test.dart` | Authoritative wallet metrics fetch, immutable transaction ledger parsing, filter chips (Credit / Debit / Refund). | **2 passed** |
+| **Rewards Catalog** | `test/features/rewards/rewards_test.dart` | Rewards list parsing, out-of-stock badge detection, redemption action provider invocation with client idempotency key. | **2 passed** |
+| **Redemptions** | `test/features/redemptions/redemptions_test.dart` | Order history loading, detailed order parsing (shipping address and courier tracking), self-cancellation for eligible PENDING orders. | **3 passed** |
+| **Core UI Widgets** | `test/widgets/ui_widgets_test.dart` | `PrimaryButton` click & loading spinner, `AppTextField` validation & input, `PointsBadge` formatting, `StatusBadge` styling, `TransactionTile` signed amounts. | **6 passed** |
+| **App Smoke Test** | `test/smoke_test.dart` | App initialization with GoRouter and Riverpod, unauthenticated redirect to `/login`, renders 'Welcome Back' and 'Sign In'. | **1 passed** |
+| **Total Mobile Suite** | `frontend_mobile/test/` | **30 tests passing, 0 warnings in `flutter analyze`** | **30 passed** |
+

@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 8 - Fulfillment & Admin Order Actions Complete](https://img.shields.io/badge/Phase-8%20Fulfillment%20%26%20Order%20Actions%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 9 - Customer Mobile Application Complete](https://img.shields.io/badge/Phase-9%20Customer%20Mobile%20App%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -56,12 +56,25 @@ Rewards System/
 ├── frontend_mobile/                  # Flutter Customer Mobile Application
 │   ├── lib/
 │   │   ├── main.dart                 # Application entry point with ProviderScope
-│   │   ├── app.dart                  # MaterialApp.router with Material 3 dark theme
-│   │   └── src/
-│   │       ├── core/                 # Constants, theme, network, secure storage
-│   │       ├── routing/              # GoRouter configuration
-│   │       └── features/             # Feature-first modules (auth, scanner, wallet, rewards, profile)
-│   ├── test/                         # Flutter widget & unit test suite
+│   │   ├── app.dart                  # FactoryRewardsApp with MaterialApp.router & Dark Theme
+│   │   ├── core/                     # Cross-cutting primitives
+│   │   │   ├── config/               # AppConfig & environment settings
+│   │   │   ├── constants/            # AppColors, ApiEndpoints
+│   │   │   ├── network/              # DioClient, AuthInterceptor, ApiError
+│   │   │   ├── router/               # AppRouter, MainScaffold (ShellRoute)
+│   │   │   ├── storage/              # SecureStorageService (FlutterSecureStorage)
+│   │   │   ├── theme/                # Material 3 industrial dark theme
+│   │   │   ├── utils/                # CodeFormatter (Crockford Base32), UuidGenerator (v4)
+│   │   │   └── widgets/              # Reusable UI widgets (Buttons, Badges, Fields)
+│   │   └── features/                 # Feature-first domain modules
+│   │       ├── auth/                 # Login, Register, AuthController & Repo
+│   │       ├── code_claim/           # ScannerScreen (MobileScanner), ManualClaim, ClaimController
+│   │       ├── home/                 # HomeScreen, Hero balance banner, quick actions
+│   │       ├── profile/              # ProfileScreen, user details, secure logout
+│   │       ├── redemptions/          # Order history, fulfillment timeline, cancellation
+│   │       ├── rewards/              # Rewards catalog, detail, RedeemModal (Idempotency-Key)
+│   │       └── wallet/               # WalletScreen, lifetime metrics, ledger filtering
+│   ├── test/                         # Full Flutter unit, controller & widget test suite (30 tests)
 │   └── pubspec.yaml                  # Riverpod, GoRouter, Dio, MobileScanner, SecureStorage
 │
 └── Phase 0 Planning & Architecture Documentation
@@ -204,7 +217,7 @@ flutter run
 | **Backend (Total Suite)** | Pytest 9.2 + aiosqlite | Full backend test suite execution across all modules (Phase 1: 2, Phase 2: 14, Phase 3: 44, Phase 4: 31, Phase 5: 33, Phase 6: 20, Phase 7: 30) | **174 passed in 48.85s** |
 | **Backend (Smoke)** | Pytest 9.2 + HTTPX | FastAPI app startup, `/health` and `/api/v1/health` smoke tests | **Passed** |
 | **Admin Web** | Vite 5 + TypeScript 5.6 | Clean `npm install`, strict `tsc` type checking, `vite build` production bundling | **Built in 2.70s (0 errors)** |
-| **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get` (49 dependencies resolved), `flutter analyze` code check, `flutter test` widget smoke test | **No issues found; 1 passed** |
+| **Customer Mobile** | Flutter 3.41 + Dart 3.11 | `flutter pub get`, `flutter analyze` static check, `flutter test` test suite (Crockford Base32, UUID v4, Auth, Claim, Wallet, Rewards, Redemptions, UI Widgets, App Smoke) | **No issues found; 30/30 passed** |
 
 ---
 
@@ -560,3 +573,65 @@ When an order in `PENDING` is rejected by an administrator or cancelled by a cus
 | `GET` | `/api/v1/customer/redemptions/{id}` | View order detail & confirmed shipping address | CUSTOMER |
 | `PATCH` | `/api/v1/customer/redemptions/{id}/address` | Update shipping address (strictly while PENDING) | CUSTOMER |
 | `POST` | `/api/v1/customer/redemptions/{id}/cancel` | Self-cancel order & receive point refund | CUSTOMER |
+
+---
+
+## 14. Customer Mobile Application Architecture (Phase 9)
+
+The **Customer Mobile Application** (`frontend_mobile`) is built using **Flutter 3.41+** and **Dart 3.11+**, implementing a production-grade, feature-first mobile architecture connected to our FastAPI backend.
+
+### 14.1 Key Architecture & Technologies
+- **State Management:** `flutter_riverpod` (v2.6+) with `StateNotifierProvider`, `Provider`, and `FutureProvider` for compile-safe, testable reactive state.
+- **Declarative Navigation:** `go_router` (v14+) utilizing `StatefulShellRoute.indexedStack` for persistent bottom navigation (Home, Scan, Wallet, Rewards), modal sub-routes, and reactive auth guards.
+- **Networking & Resilience:** `dio` (v5.7+) with centralized base URL configuration, request timeout guards, and a queued `AuthInterceptor` providing transparent token rotation on HTTP 401.
+- **Hardware Integration:** `mobile_scanner` (v5+) supporting hardware barcode/QR decoding with flashlight toggle, front/back camera switching, and non-blocking lifecycle management.
+- **Secure Persistence:** `flutter_secure_storage` storing encrypted JWT access tokens, refresh tokens, and user profile cache with platform-native security (Keychain on iOS, Keystore on Android).
+
+### 14.2 Core Mobile Features
+1. **Authentication & Session Lifecycle:**
+   - Registration and login with real-time field validation (strong password enforcement).
+   - Session auto-restoration on launch.
+   - Transparent access token renewal via `POST /api/v1/auth/refresh` on 401 Unauthorized.
+   - Secure logout with complete token purging from encrypted storage.
+2. **Dashboard & Digital Wallet:**
+   - Real-time point balance, lifetime earned points, and lifetime redeemed points.
+   - Pull-to-refresh synchronization.
+   - Immutable transaction ledger feed with interactive filter chips (`All`, `Earned`, `Redeemed`, `Refunds`).
+3. **Camera QR & Barcode Scanner:**
+   - High-performance barcode detection with scanning reticle overlay.
+   - Scan debounce protection preventing duplicate rapid triggers.
+   - Confirmation modal displaying decoded token and points before submitting claim.
+4. **Manual Code Claiming:**
+   - Real-time Crockford Base32 formatting (`XXXX-XXXX-XXXX-XXXX`) and input normalization.
+   - Client-side validation: converts lowercase, strips hyphens/spaces, maps ambiguous characters (`I`/`L` $\rightarrow$ `1`, `O` $\rightarrow$ `0`), and enforces 16-character length.
+   - In-flight double-submission lock preventing race conditions on multi-taps.
+   - HTTP 429 rate limit security cooldown timer with visual countdown indicator.
+5. **Rewards Catalog & Redemptions:**
+   - Searchable rewards grid with stock availability indicators and point requirement badges.
+   - Reward details with fulfillment type breakdown (`PHYSICAL_GOOD` vs `DIGITAL_VOUCHER`).
+   - Redemption bottom sheet with client-side UUIDv4 `Idempotency-Key` generation. The key is preserved across network retries to guarantee double-spend prevention.
+   - Mandatory shipping address validation ($\ge 10$ characters) for physical items.
+6. **Fulfillment Tracking & Order Cancellation:**
+   - Order history tracking with fulfillment status badges (`PENDING`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `REJECTED`).
+   - Detailed visual fulfillment timeline.
+   - Tracking number persistence with one-tap clipboard copy.
+   - In-place shipping address update strictly while in `PENDING` status.
+   - Customer-initiated order cancellation and atomic point refund for eligible `PENDING` orders.
+
+### 14.3 Mobile Configuration & Execution
+```bash
+cd frontend_mobile
+
+# Install packages
+flutter pub get
+
+# Run static analysis (0 warnings)
+flutter analyze
+
+# Execute test suite (30/30 tests pass)
+flutter test
+
+# Run with custom backend API URL (via --dart-define)
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api/v1
+```
+
