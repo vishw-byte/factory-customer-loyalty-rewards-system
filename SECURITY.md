@@ -310,3 +310,39 @@ Mobile network instability can cause dropped TCP connections immediately after d
 
 ### 8.5 Safe Reward Deletion & Audit Trail
 - **Deletion Guard:** An administrative attempt to delete a reward (`DELETE /api/v1/admin/rewards/{id}`) queries `redemptions`. If any customer has ever redeemed that reward, deletion is blocked with HTTP 400 Bad Request, directing operators to mark the reward as `INACTIVE` instead to preserve historical audit trails and financial ledger references.
+
+---
+
+## 9. Fulfillment Lifecycle & Point Refund Security (Phase 8 Specification)
+
+### 9.1 Canonical Lock Ordering for Financial Refunds
+To eliminate deadlocks between code claiming, reward redemption, and fulfillment refunds, all cancellation and rejection refund transactions adhere to a strict canonical lock hierarchy:
+$$\text{Redemption (Row Lock FOR UPDATE)} \longrightarrow \text{Reward (Row Lock FOR UPDATE)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)}$$
+
+### 9.2 Double-Refund Prevention & Invariant Verification
+1. **Row Lock & Status Guard:** Only redemptions with status `PENDING` can enter the refund workflow. The row is locked via `SELECT ... FOR UPDATE` before inspecting status.
+2. **Transaction Duplicate Check:** Before mutating wallet or stock entities, the engine executes:
+   ```sql
+   SELECT id FROM wallet_transactions 
+   WHERE reference_type = 'REDEMPTION' 
+     AND reference_id = :redemption_id 
+     AND transaction_type = 'REFUND'
+   ```
+   If a matching refund transaction exists, the operation immediately aborts with `ConflictException` (HTTP 409).
+3. **Restocking & Ledger Entry:** Points are credited back to the customer's wallet (`wallet.balance += points_spent`), `lifetime_redeemed` is decremented, reward inventory is incremented (`stock_quantity += 1`), and a positive immutable `REFUND` `WalletTransaction` is appended to the ledger.
+
+### 9.3 Data Privacy & PII Minimization
+- **List View Protection:** Shipping addresses are classified as Personally Identifiable Information (PII) and are strictly excluded from all paginated list responses (`AdminRedemptionResponse` and `CustomerRedemptionItem`).
+- **Restricted Detail Access:** Shipping addresses are exposed only through authenticated single-entity detail queries (`GET /admin/redemptions/{id}` and `GET /customer/redemptions/{id}`).
+- **Audit Log Redaction:** The plaintext physical delivery address is never written into `AuditLog.change_diff`. Only metadata (such as address length) is preserved for forensic verification.
+
+### 9.4 Anti-Enumeration & Resource Access Guards
+- **Anti-Enumeration Defense:** When a customer attempts to query or modify a redemption (`GET /customer/redemptions/{id}`, `PATCH .../address`, `POST .../cancel`), the database query filters by `customer_id == current_user.id`. If no row matches, the endpoint returns **HTTP 404 Not Found** rather than HTTP 403 Forbidden, preventing attackers from probing valid redemption IDs across accounts.
+- **Address Freeze on Dispatch:** Once an order transitions from `PENDING` to `SHIPPED`, customer address updates are permanently blocked (HTTP 400 Bad Request), preventing redirection fraud on packages already in transit.
+
+### 9.5 Zero-Point Transaction Hardening (Phase 6 Fix)
+- Database check constraints:
+  - `wallet_transactions`: `check_transaction_amount_nonzero` (`amount != 0`)
+  - `products`: `check_product_points_positive` (`default_points > 0`)
+  - `batches`: `check_batch_points_override_positive` (`points_override IS NULL OR points_override > 0`)
+- Application logic in `claim_service.py` rejects calculated points $\le 0$ with HTTP 400 Bad Request.

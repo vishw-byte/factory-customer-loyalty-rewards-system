@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 5 - Secure Product Code Generation](https://img.shields.io/badge/Phase-5%20Secure%20Code%20Generation%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 8 - Fulfillment & Admin Order Actions Complete](https://img.shields.io/badge/Phase-8%20Fulfillment%20%26%20Order%20Actions%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -474,3 +474,77 @@ Phase 7 implements catalog inventory management and customer point redemptions.
 | `GET` | `/api/v1/rewards/{reward_id}` | Alias route for viewing active reward details | CUSTOMER |
 | `POST` | `/api/v1/customer/rewards/{reward_id}/redeem` | Redeem reward with points (Idempotency supported) | CUSTOMER |
 | `POST` | `/api/v1/rewards/{reward_id}/redeem` | Alias route for redeeming reward | CUSTOMER |
+
+---
+
+## 13. Fulfillment & Admin Order Actions Architecture (Phase 8)
+
+Phase 8 implements physical merchandise fulfillment workflows, shipping address management, and atomic financial refunds.
+
+### 13.1 Physical vs Digital Reward Branching
+- **Physical Goods (`RewardType.PHYSICAL_GOOD`):**
+  - Requires a valid physical delivery address ($\ge 10$ non-whitespace characters).
+  - Enters the state machine at initial status `PENDING`.
+- **Digital Vouchers (`RewardType.DIGITAL_VOUCHER`):**
+  - Immediate fulfillment; enters status `COMPLETED` directly upon redemption without shipping address requirement.
+
+### 13.2 Fulfillment State Machine
+```
+               [PENDING]
+              /    |    \
+             /     |     \
+ (Admin Cancel)    |   (Customer Cancel)
+           ▼       |       ▼
+      [REJECTED]   |   [CANCELLED]
+      (Refunded)   |   (Refunded)
+                   ▼
+               [SHIPPED]
+                   │
+                   ▼
+              [DELIVERED]
+```
+- **Terminal States:** `DELIVERED`, `CANCELLED`, and `REJECTED`. No further transitions are permitted from these states.
+- **Refund Policy:** Allowed **ONLY** when the order is in `PENDING` status. Once transitioned to `SHIPPED`, orders cannot be cancelled or rejected.
+
+### 13.3 Atomic Financial Refunds & Canonical Lock Ordering
+When an order in `PENDING` is rejected by an administrator or cancelled by a customer:
+1. **Canonical Lock Hierarchy:**
+   $$\text{Redemption (Row Lock FOR UPDATE)} \longrightarrow \text{Reward (Row Lock FOR UPDATE)} \longrightarrow \text{Wallet (Row Lock FOR UPDATE)}$$
+2. **Double-Refund Prevention:** The engine validates `redemption.status == PENDING` under lock and verifies that no prior `WalletTransaction` with `reference_type == REDEMPTION`, `reference_id == redemption.id`, and `transaction_type == REFUND` exists.
+3. **Atomic Balance & Inventory Reversal:**
+   - `wallet.balance += redemption.points_spent`
+   - `wallet.lifetime_redeemed = max(0, wallet.lifetime_redeemed - redemption.points_spent)`
+   - `reward.stock_quantity += 1`
+   - `reward.redeemed_count = max(0, reward.redeemed_count - 1)`
+4. **Append-Only Ledger Entry:** Appends an immutable `WalletTransaction` with positive `amount` (`amount > 0`), `transaction_type = REFUND`, `reference_type = REDEMPTION`, and running `balance_after`.
+5. **Audit Logging:** An `AuditLog` entry is appended capturing actor, target, refunded point count, and action (`REJECT_REDEMPTION` or `CANCEL_REDEMPTION`).
+
+### 13.4 Data Privacy & Security Guards
+- **Address Privacy in Lists:** Shipping addresses are strictly omitted from list views (`AdminRedemptionResponse` and `CustomerRedemptionItem`). Addresses are accessible only in single-record detail views (`AdminRedemptionDetailResponse` and `CustomerRedemptionDetail`).
+- **Audit Log Redaction:** The plaintext shipping address is never written into `AuditLog.change_diff`. Only metadata (e.g. address character count) is recorded.
+- **Anti-Enumeration Guard:** Customer detail endpoints return HTTP 404 Not Found if the requested redemption ID does not exist or belongs to another customer.
+- **Address Modification Guard:** Customer shipping address updates are permitted **ONLY** while the order remains in `PENDING` status. Once `SHIPPED` or terminal, modification is rejected (HTTP 400).
+
+### 13.5 Zero-Point Credit Hardening (Phase 6 Fix)
+- Database check constraints enforced:
+  - `wallets.transactions`: `check_transaction_amount_nonzero` (`amount != 0`)
+  - `products`: `check_product_points_positive` (`default_points > 0`)
+  - `batches`: `check_batch_points_override_positive` (`points_override IS NULL OR points_override > 0`)
+- Application guard in `claim_service.py` rejects calculated points $\le 0$ with HTTP 400 Bad Request.
+
+### 13.6 Phase 8 APIs
+
+#### Admin Fulfillment Endpoints (`/api/v1/admin/redemptions`)
+| Method | Endpoint | Description | Role Required |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/admin/redemptions` | List all redemptions (paginated, status filter, search) | ADMIN |
+| `GET` | `/api/v1/admin/redemptions/{id}` | View detailed redemption (includes shipping address) | ADMIN |
+| `PATCH` | `/api/v1/admin/redemptions/{id}/status` | Update status (`SHIPPED`, `DELIVERED`, `REJECTED`) | ADMIN |
+
+#### Customer Order Management (`/api/v1/customer/redemptions`)
+| Method | Endpoint | Description | Role Required |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/customer/redemptions` | List authenticated customer's orders | CUSTOMER |
+| `GET` | `/api/v1/customer/redemptions/{id}` | View order detail & confirmed shipping address | CUSTOMER |
+| `PATCH` | `/api/v1/customer/redemptions/{id}/address` | Update shipping address (strictly while PENDING) | CUSTOMER |
+| `POST` | `/api/v1/customer/redemptions/{id}/cancel` | Self-cancel order & receive point refund | CUSTOMER |

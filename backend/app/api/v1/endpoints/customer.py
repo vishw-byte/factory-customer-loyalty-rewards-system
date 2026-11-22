@@ -14,10 +14,22 @@ from app.models.user import User
 from app.models.wallet import TransactionType
 from app.schemas.claim import CodeClaimRequest, CodeClaimResponse
 from app.schemas.common import PaginatedResponse
+from app.schemas.fulfillment import (
+    CustomerRedemptionDetail,
+    CustomerRedemptionItem,
+    RedemptionCancelResponse,
+    ShippingAddressUpdate,
+)
 from app.schemas.redemption import RedemptionResponse, RewardRedeemRequest
 from app.schemas.reward import CustomerRewardResponse
 from app.schemas.wallet import PaginatedWalletTransactionsResponse, WalletResponse
-from app.services import claim_service, redemption_service, reward_service, wallet_service
+from app.services import (
+    claim_service,
+    fulfillment_service,
+    redemption_service,
+    reward_service,
+    wallet_service,
+)
 
 router = APIRouter(tags=["Customer Loyalty, Rewards & Wallet"])
 
@@ -209,4 +221,125 @@ async def redeem_reward(
         idempotency_key=idempotency_key,
         shipping_address=payload.shipping_address if payload else None,
         notes=payload.notes if payload else None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Customer Order History & Fulfillment Actions
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/customer/redemptions",
+    response_model=PaginatedResponse[CustomerRedemptionItem],
+    summary="List customer redemptions",
+    description="Retrieves the authenticated customer's redemption history. Shipping address is omitted in list view for privacy.",
+)
+@router.get(
+    "/redemptions",
+    response_model=PaginatedResponse[CustomerRedemptionItem],
+    include_in_schema=False,
+    summary="List customer redemptions (alias)",
+)
+async def list_customer_redemptions(
+    page: int = Query(default=1, ge=1, description="Page number"),
+    page_size: int = Query(default=20, ge=1, le=100, description="Items per page"),
+    db: AsyncSession = Depends(get_db),
+    current_customer: User = Depends(get_current_active_customer),
+) -> PaginatedResponse[CustomerRedemptionItem]:
+    items, total = await fulfillment_service.list_redemptions_customer(
+        db=db,
+        customer_id=current_customer.id,
+        page=page,
+        page_size=page_size,
+    )
+    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    return PaginatedResponse[CustomerRedemptionItem](
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=total_pages,
+    )
+
+
+@router.get(
+    "/customer/redemptions/{redemption_id}",
+    response_model=CustomerRedemptionDetail,
+    summary="Get customer redemption details",
+    description="Retrieves details of a specific redemption including confirmed shipping address. Returns 404 if not found or belongs to another user.",
+)
+@router.get(
+    "/redemptions/{redemption_id}",
+    response_model=CustomerRedemptionDetail,
+    include_in_schema=False,
+    summary="Get customer redemption details (alias)",
+)
+async def get_customer_redemption(
+    redemption_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_customer: User = Depends(get_current_active_customer),
+) -> CustomerRedemptionDetail:
+    return await fulfillment_service.get_redemption_detail_customer(
+        db=db,
+        customer_id=current_customer.id,
+        redemption_id=redemption_id,
+    )
+
+
+@router.patch(
+    "/customer/redemptions/{redemption_id}/address",
+    response_model=CustomerRedemptionDetail,
+    summary="Update shipping address",
+    description="Allows updating the shipping address while the order is in PENDING status. Rejects modification once SHIPPED, DELIVERED, or CANCELLED.",
+)
+@router.patch(
+    "/redemptions/{redemption_id}/address",
+    response_model=CustomerRedemptionDetail,
+    include_in_schema=False,
+    summary="Update shipping address (alias)",
+)
+async def update_customer_shipping_address(
+    redemption_id: uuid.UUID,
+    payload: ShippingAddressUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_customer: User = Depends(get_current_active_customer),
+) -> CustomerRedemptionDetail:
+    ip = get_client_ip(request)
+    return await fulfillment_service.update_shipping_address_customer(
+        db=db,
+        customer_id=current_customer.id,
+        redemption_id=redemption_id,
+        new_shipping_address=payload.shipping_address,
+        ip_address=ip,
+    )
+
+
+@router.post(
+    "/customer/redemptions/{redemption_id}/cancel",
+    response_model=RedemptionCancelResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Cancel redemption and refund points",
+    description="Allows customer to cancel an order while in PENDING status. Atomically refunds points, restocks inventory, and updates order to CANCELLED.",
+)
+@router.post(
+    "/redemptions/{redemption_id}/cancel",
+    response_model=RedemptionCancelResponse,
+    status_code=status.HTTP_200_OK,
+    include_in_schema=False,
+    summary="Cancel redemption (alias)",
+)
+async def cancel_customer_redemption(
+    redemption_id: uuid.UUID,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_customer: User = Depends(get_current_active_customer),
+) -> RedemptionCancelResponse:
+    ip = get_client_ip(request)
+    return await fulfillment_service.cancel_redemption_customer(
+        db=db,
+        customer_id=current_customer.id,
+        redemption_id=redemption_id,
+        ip_address=ip,
     )

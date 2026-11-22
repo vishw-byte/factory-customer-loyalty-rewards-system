@@ -301,8 +301,8 @@ async def claim_code(
         if batch.points_override is not None
         else product.default_points
     )
-    if points_earned < 0:
-        points_earned = 0
+    if points_earned <= 0:
+        raise BadRequestException("Calculated reward points must be greater than zero.")
 
     # 11. Atomic State Mutations
     # A. Atomic Compare-And-Swap (CAS) update on ProductCode

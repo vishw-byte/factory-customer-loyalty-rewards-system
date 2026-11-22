@@ -38,6 +38,7 @@ class Batch(Base):
         CheckConstraint("claimed_count >= 0", name="check_batch_claimed_count_non_negative"),
         CheckConstraint("generated_count >= 0", name="check_batch_generated_count_non_negative"),
         CheckConstraint("generated_count <= quantity", name="check_batch_generated_count_le_quantity"),
+        CheckConstraint("points_override IS NULL OR points_override > 0", name="check_batch_points_override_positive"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

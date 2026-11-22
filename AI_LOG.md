@@ -354,3 +354,30 @@ This document maintains a transparent, chronologically ordered record of signifi
 - **Verified Outcome:**
   - Rewards suite: **30/30 passed in 11.27s** (`backend/tests/rewards/`).
   - Full backend test suite: **174/174 passed in 48.85s (0 failures, 0 errors)**.
+
+---
+
+### Entry AI-LOG-16: Phase 8 — Fulfillment Lifecycle, Admin Order Actions, and Atomic Point Refunds
+- **Date & Timestamp:** 2026-11-22T14:40:00+05:30
+- **Interaction Phase:** Phase 8 (Fulfillment & Admin Order Actions)
+- **User Request / Context:** Implement fulfillment lifecycle for physical goods (`PENDING` -> `SHIPPED` -> `DELIVERED`, `REJECTED`, `CANCELLED`), mandate physical delivery addresses for `RewardType.PHYSICAL_GOOD`, preserve immediate `COMPLETED` for `RewardType.DIGITAL_VOUCHER`, implement atomic point refund and restocking engine for `PENDING` cancellations/rejections under canonical lock ordering (`Redemption` -> `Reward` -> `Wallet`), prevent duplicate refunds, provide privacy-safe listing endpoints (omitting shipping address) with detailed views, enforce customer anti-enumeration (404), address updates strictly in `PENDING`, fix Phase 6 zero-point credit vulnerability (`amount != 0`, positive points constraints), add Alembic migration 007, and verify 100% regression passing.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *Tuple Return Mismatch in `reconcile_wallet_ledger`:* In `test_refunds_and_concurrency.py`, `reconcile_wallet_ledger` was initially indexed as a dictionary (`reconciled["is_valid"]`). The existing implementation in `wallet_service.py` actually returns a 3-tuple `(is_reconciled, wallet_balance, ledger_sum)`. Pytest raised `TypeError: tuple indices must be integers or slices, not str`. Corrected tests to unpack the tuple `(is_reconciled, balance, ledger_sum)`.
+  2. *Default Reward Type in Phase 7 Sequential Exhaustion Test:* In `backend/tests/rewards/test_redemptions_api.py`, `test_redemption_last_stock_sequential_exhaustion` instantiated `Reward` without `reward_type`, defaulting to `PHYSICAL_GOOD`. Because the test client posted without a shipping address, Phase 8's strict physical shipping address validation appropriately rejected the request with HTTP 400. Explicitly designated `reward_type=RewardType.DIGITAL_VOUCHER` on `last_item_reward` to preserve stock exhaustion verification semantics.
+  3. *Phase 6 Zero-Point Credit Hardening:* Added database check constraints `check_transaction_amount_nonzero` on `WalletTransaction`, `check_product_points_positive` on `Product`, and `check_batch_points_override_positive` on `Batch`. In `claim_service.py`, added check raising `BadRequestException("Calculated reward points must be greater than zero.")` when calculated `points_earned <= 0`.
+  4. *Customer Privacy Enforcement:* Strictly omitted `shipping_address` from list response models (`AdminRedemptionResponse` and `CustomerRedemptionItem`). Restricted address exposure exclusively to single-entity detail views (`AdminRedemptionDetailResponse` and `CustomerRedemptionDetail`). Ensured `AuditLog.change_diff` records only address length rather than plaintext address strings.
+- **Implementation Deliverables:**
+  - `backend/alembic/versions/007_add_fulfillment_timestamps_to_redemptions.py`: Added nullable `shipped_at`, `delivered_at`, `cancelled_at` timestamps to `redemptions`.
+  - `backend/app/models/redemption.py`: Added fulfillment timestamp columns.
+  - `backend/app/models/product.py` & `batch.py` & `wallet.py`: Added positive points and non-zero transaction check constraints.
+  - `backend/app/services/claim_service.py`: Added positive points check for code claiming.
+  - `backend/app/services/redemption_service.py`: Differentiated physical rewards (initial status `PENDING`, shipping address $\ge 10$ chars mandatory) from digital vouchers (initial status `COMPLETED`).
+  - `backend/app/schemas/fulfillment.py`: Pydantic models for admin/customer fulfillment views, address updates, status transitions, and cancellation receipts.
+  - `backend/app/services/fulfillment_service.py`: Status lifecycle transitions, canonical lock ordering (`Redemption` -> `Reward` -> `Wallet`), atomic point refund and inventory restocking engine, customer address update guard, customer anti-enumeration logic, and privacy-safe audit logging.
+  - `backend/app/api/v1/endpoints/admin_redemptions.py`: Admin endpoints for listing, details, and status updates (`SHIPPED`, `DELIVERED`, `REJECTED`).
+  - `backend/app/api/v1/endpoints/customer.py`: Customer endpoints for order history, detail view, shipping address update, and self-cancellation.
+  - `backend/app/api/v1/router.py`: Registered `admin_redemptions.router`.
+  - `backend/tests/fulfillment/`: 16 automated integration tests across admin fulfillment, customer order history, anti-enumeration, and atomic refunds.
+- **Verified Outcome:**
+  - Fulfillment suite: **16/16 passed in 10.38s** (`backend/tests/fulfillment/`).
+  - Full backend test suite: **190/190 passed in 81.90s (0 failures, 0 errors)**.

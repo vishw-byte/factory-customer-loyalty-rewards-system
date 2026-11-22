@@ -478,3 +478,71 @@ sequenceDiagram
         Svc-->>Admin: 200 OK (text/csv streaming manifest)
     end
 ```
+
+---
+
+## 7. Fulfillment & Point Refund Architecture (Phase 8)
+
+Phase 8 defines the fulfillment state machine for physical merchandise and the atomic point refund and restocking engine.
+
+### 7.1 Fulfillment State Machine & Lifecycle Transitions
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: Physical Reward Redeemed (Valid Shipping Address)
+    [*] --> COMPLETED: Digital Voucher Redeemed (Immediate)
+
+    PENDING --> SHIPPED: Admin Dispatches (sets shipped_at)
+    SHIPPED --> DELIVERED: Admin Confirms Delivery (sets delivered_at)
+
+    PENDING --> REJECTED: Admin Rejects (Atomic Refund & Restock)
+    PENDING --> CANCELLED: Customer Cancels (Atomic Refund & Restock)
+
+    DELIVERED --> [*]: Terminal State
+    REJECTED --> [*]: Terminal State
+    CANCELLED --> [*]: Terminal State
+```
+
+### 7.2 Atomic Point Refund Engine & Canonical Lock Ordering
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as Admin or Customer
+    participant API as FastAPI Router
+    participant Svc as FulfillmentService
+    participant DB as PostgreSQL Database
+
+    User->>API: POST /cancel or PATCH .../status {status: REJECTED}
+    API->>Svc: cancel_redemption / update_redemption_status
+    Svc->>DB: BEGIN TRANSACTION (READ COMMITTED)
+    
+    Note over Svc,DB: Canonical Lock Step 1: Lock Redemption Row
+    Svc->>DB: SELECT * FROM redemptions WHERE id = :id FOR UPDATE
+    alt Status != PENDING
+        Svc-->>User: 400 Bad Request ("Only PENDING orders can be cancelled/rejected")
+    else Status == PENDING
+        Note over Svc,DB: Double Refund Prevention Check
+        Svc->>DB: SELECT id FROM wallet_transactions WHERE ref_id=:id AND type='REFUND'
+        alt Prior Refund Exists
+            Svc-->>User: 409 Conflict ("Redemption already refunded")
+        else No Prior Refund
+            Note over Svc,DB: Canonical Lock Step 2: Lock Reward Row
+            Svc->>DB: SELECT * FROM rewards WHERE id = :reward_id FOR UPDATE
+            Svc->>DB: UPDATE rewards SET stock_quantity += 1, redeemed_count -= 1
+            
+            Note over Svc,DB: Canonical Lock Step 3: Lock Customer Wallet Row
+            Svc->>DB: SELECT * FROM wallets WHERE customer_id = :cust_id FOR UPDATE
+            Svc->>DB: UPDATE wallets SET balance += points_spent, lifetime_redeemed -= points_spent
+            
+            Note over Svc,DB: Step 4: Append Positive Immutable REFUND Transaction
+            Svc->>DB: INSERT INTO wallet_transactions (amount=+points_spent, type='REFUND', ref_type='REDEMPTION', ...)
+            
+            Note over Svc,DB: Step 5: Update Order Status & Audit Trail
+            Svc->>DB: UPDATE redemptions SET status=CANCELLED/REJECTED, cancelled_at=NOW
+            Svc->>DB: INSERT INTO audit_logs (action=CANCEL/REJECT, target_id=redemption_id, change_diff=metadata)
+            Svc->>DB: COMMIT TRANSACTION
+            Svc-->>User: 200 OK (Refund Confirmed, Restored Balance)
+        end
+    end
+```

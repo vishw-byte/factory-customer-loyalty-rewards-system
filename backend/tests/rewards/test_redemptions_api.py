@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.redemption import Redemption, RedemptionStatus
-from app.models.reward import Reward, RewardStatus
+from app.models.reward import Reward, RewardStatus, RewardType
 from app.models.user import User
 from app.models.wallet import (
     ReferenceType,
@@ -327,6 +327,7 @@ async def test_redemption_last_stock_sequential_exhaustion(
         name="Last Available Titanium Watch",
         points_required=100,
         stock_quantity=1,
+        reward_type=RewardType.DIGITAL_VOUCHER,
         status=RewardStatus.ACTIVE,
     )
     db_session.add(last_item_reward)

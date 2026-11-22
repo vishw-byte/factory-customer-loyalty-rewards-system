@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 class Product(Base):
     __tablename__ = "products"
     __table_args__ = (
-        CheckConstraint("default_points >= 0", name="check_product_points_non_negative"),
+        CheckConstraint("default_points > 0", name="check_product_points_positive"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

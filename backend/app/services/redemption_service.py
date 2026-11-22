@@ -24,7 +24,7 @@ from app.core.exceptions import (
     NotFoundException,
 )
 from app.models.redemption import Redemption, RedemptionStatus
-from app.models.reward import Reward, RewardStatus
+from app.models.reward import Reward, RewardStatus, RewardType
 from app.models.user import User
 from app.models.wallet import (
     ReferenceType,
@@ -126,6 +126,17 @@ async def redeem_reward(
     if reward.stock_quantity <= 0:
         raise BadRequestException("Reward is out of stock.")
 
+    # Validate shipping address for physical rewards
+    clean_address = (shipping_address or "").strip()
+    if reward.reward_type == RewardType.PHYSICAL_GOOD:
+        if not clean_address or len(clean_address) < 10 or clean_address.upper() == "N/A":
+            raise BadRequestException("Shipping address is required for physical rewards (minimum 10 characters).")
+        initial_status = RedemptionStatus.PENDING
+        final_address = clean_address
+    else:
+        initial_status = RedemptionStatus.COMPLETED
+        final_address = clean_address or "N/A"
+
     # 3. Canonical Lock Step 2: Pessimistic Row Lock on Customer Wallet (SELECT ... FOR UPDATE)
     wallet_stmt = (
         select(Wallet)
@@ -167,8 +178,8 @@ async def redeem_reward(
         customer_id=customer.id,
         reward_id=reward.id,
         points_spent=points_to_debit,
-        status=RedemptionStatus.COMPLETED,
-        shipping_address=shipping_address or "N/A",
+        status=initial_status,
+        shipping_address=final_address,
         idempotency_key=clean_idempotency_key,
         created_at=now_utc,
         updated_at=now_utc,

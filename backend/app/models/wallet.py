@@ -76,6 +76,7 @@ class WalletTransaction(Base):
     __tablename__ = "wallet_transactions"
     __table_args__ = (
         CheckConstraint("balance_after >= 0", name="check_transaction_balance_after_non_negative"),
+        CheckConstraint("amount != 0", name="check_transaction_amount_nonzero"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

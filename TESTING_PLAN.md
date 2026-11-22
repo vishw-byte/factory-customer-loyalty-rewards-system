@@ -273,6 +273,32 @@ The Phase 6 test suite (`backend/tests/customer/`) comprises 20 automated integr
 | **TC-RBAC-03** | Token Expiration | Request sent with expired JWT (timestamp > 15 mins) | Returns HTTP 401 Unauthorized ("Signature has expired"). |
 | **TC-RBAC-04** | SQL Injection | Input string `'; DROP TABLE users; --` sent in search parameters | Sanitized cleanly by SQLAlchemy parameterized queries. Zero SQL syntax error or data loss. |
 | **TC-RBAC-05** | Plaintext Hash Leakage | Query database for all columns in `product_codes` | Plaintext code column does not exist. Only `code_hash` (64-char hex) is present. |
+| **TC-RBAC-06** | Fulfillment Isolation | Customer B attempts `GET /api/v1/customer/redemptions/{id}` belonging to Customer A | Returns HTTP 404 Not Found (Anti-enumeration defense; does not reveal existence via 403). |
+| **TC-RBAC-07** | Admin Fulfillment RBAC | Customer JWT token sent to `GET /api/v1/admin/redemptions` | Returns HTTP 403 Forbidden. Unauthenticated requests return HTTP 401 Unauthorized. |
+
+---
+
+### 3.4 Fulfillment Lifecycle & Atomic Refund Test Scenarios (Phase 8)
+
+| Test ID | Scenario / Feature | Test Action | Expected Outcome |
+| :--- | :--- | :--- | :--- |
+| **TC-FULFILL-01** | Physical Reward Validation | Customer redeems physical reward without shipping address | HTTP 400 Bad Request ("Shipping address is required for physical rewards"). |
+| **TC-FULFILL-02** | Physical Initial Status | Customer redeems physical reward with valid shipping address ($\ge 10$ chars) | HTTP 200 OK; initial status is `PENDING`. |
+| **TC-FULFILL-03** | Digital Voucher Completion | Customer redeems digital voucher reward without shipping address | HTTP 200 OK; initial status is immediately `COMPLETED`. |
+| **TC-FULFILL-04** | Admin List Privacy | Admin requests `GET /api/v1/admin/redemptions` | HTTP 200 OK; paginated list; `shipping_address` strictly omitted from payload. |
+| **TC-FULFILL-05** | Admin Detail Address | Admin requests `GET /api/v1/admin/redemptions/{id}` | HTTP 200 OK; detailed payload includes confirmed shipping address and customer name. |
+| **TC-FULFILL-06** | Status Lifecycle: PENDING -> SHIPPED | Admin patches order status to `SHIPPED` | HTTP 200 OK; status updated to `SHIPPED`; `shipped_at` timestamp set; `AuditLog` recorded. |
+| **TC-FULFILL-07** | Status Lifecycle: SHIPPED -> DELIVERED | Admin patches order status to `DELIVERED` | HTTP 200 OK; status updated to `DELIVERED`; `delivered_at` timestamp set; `AuditLog` recorded. |
+| **TC-FULFILL-08** | Invalid Lifecycle Transitions | Admin attempts PENDING -> DELIVERED directly, or transitions on terminal DELIVERED | HTTP 400 Bad Request; rejects invalid state machine transitions. |
+| **TC-FULFILL-09** | Customer Order History Isolation | Customer lists orders via `GET /api/v1/customer/redemptions` | HTTP 200 OK; returns only authenticated customer's orders; shipping address omitted in list. |
+| **TC-FULFILL-10** | Customer Address Update (Pending) | Customer updates address via `PATCH .../address` while in `PENDING` | HTTP 200 OK; shipping address updated; audit log records change without address plaintext. |
+| **TC-FULFILL-11** | Customer Address Update (Locked) | Customer attempts address update on order already `SHIPPED` | HTTP 400 Bad Request ("Shipping address can only be updated while order is in PENDING status"). |
+| **TC-FULFILL-12** | Admin Rejection Atomic Refund | Admin rejects `PENDING` order with reason | HTTP 200 OK; points restored to wallet, reward stock incremented (+1), positive `REFUND` ledger transaction added, status `REJECTED`. |
+| **TC-FULFILL-13** | Customer Self-Cancel Atomic Refund | Customer cancels `PENDING` order | HTTP 200 OK; points restored, reward restocked, positive `REFUND` ledger transaction added, status `CANCELLED`. |
+| **TC-FULFILL-14** | Cancellation Blocked on Shipped | Customer attempts to cancel order in `SHIPPED` status | HTTP 400 Bad Request ("Only PENDING orders can be cancelled"). Balance/stock untouched. |
+| **TC-FULFILL-15** | Double-Refund Prevention | Attempt to cancel/refund an already cancelled or rejected order | HTTP 400 Bad Request; direct refund engine call raises `ConflictException`. |
+| **TC-FULFILL-16** | Ledger Mathematical Parity | Execute `reconcile_wallet_ledger` after redemptions and refunds | Returns `is_reconciled == True`, `difference == 0`, ledger sum exactly equals wallet balance. |
+| **TC-CLAIM-ZERO** | Zero-Point Credit Prevention | Direct insertion of 0 amount in `wallet_transactions` or 0-point claim | Violates database check constraint `check_transaction_amount_nonzero`; `claim_service` raises HTTP 400. |
 
 ---
 

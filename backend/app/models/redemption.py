@@ -74,6 +74,15 @@ class Redemption(Base):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    shipped_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    delivered_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Relationships
     customer: Mapped["User"] = relationship("User", back_populates="redemptions")
