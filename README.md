@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 9 - Customer Mobile Application Complete](https://img.shields.io/badge/Phase-9%20Customer%20Mobile%20App%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 10 - Admin Web Dashboard Complete](https://img.shields.io/badge/Phase-10%20Admin%20Web%20Dashboard%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -45,13 +45,23 @@ Rewards System/
 │
 ├── frontend_admin/                   # React + Vite + TypeScript Administrative Dashboard
 │   ├── src/
-│   │   ├── components/layout/        # AdminLayout with responsive sidebar & topbar
-│   │   ├── components/ui/            # Reusable UI primitives (Button, Card, Input)
-│   │   ├── features/dashboard/       # DashboardPage with system status & KPI cards
-│   │   ├── services/api.ts           # Axios client configured with Vite env
-│   │   └── types/                    # Strict TypeScript interfaces & DTOs
-│   ├── package.json                  # React 18, TanStack Query, Tailwind, Recharts
-│   └── vite.config.ts                # Optimized Vite 5 bundler configuration
+│   │   ├── components/layout/        # AdminLayout with responsive sidebar & mobile drawer
+│   │   ├── components/ui/            # Reusable UI primitives (Button, Card, DataTable, Modal, Toast)
+│   │   ├── features/                 # Modular domain features
+│   │   │   ├── audit_logs/           # Security audit overview & database invariant architecture
+│   │   │   ├── auth/                 # LoginPage, AuthContext, ProtectedRoute, useAuth
+│   │   │   ├── batches/              # BatchesPage, BatchDetailPage (generation, packaging export)
+│   │   │   ├── codes/                # CodesPage (global explorer, batch filter, code revocation)
+│   │   │   ├── customers/            # CustomersPage (aggregated redemption profiles & privacy notice)
+│   │   │   ├── dashboard/            # DashboardPage (live backend KPI metrics & system health)
+│   │   │   ├── products/             # ProductsPage, ProductDetailPage (catalog CRUD, status toggle)
+│   │   │   ├── redemptions/          # RedemptionsPage, RedemptionDetailPage (ship/reject actions)
+│   │   │   └── rewards/              # RewardsPage, RewardDetailPage (stock, points, CRUD)
+│   │   ├── services/                 # Axios API clients with queued 401 JWT token rotation
+│   │   ├── test/                     # Vitest unit & feature integration test suites
+│   │   └── types/                    # Strict TypeScript interfaces matching backend models
+│   ├── package.json                  # React 18, TanStack Query, Tailwind, Lucide React
+│   └── vite.config.ts                # Optimized Vite 5 bundler & Vitest configuration
 │
 ├── frontend_mobile/                  # Flutter Customer Mobile Application
 │   ├── lib/
@@ -635,3 +645,42 @@ flutter test
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api/v1
 ```
 
+
+---
+
+## 15. Admin Web Dashboard (Phase 10 Complete)
+
+The **Admin Web Dashboard** (`frontend_admin`) is built using **React 18**, **Vite 5**, **TypeScript**, and **Tailwind CSS**, designed for factory administrators to manage the complete customer loyalty rewards lifecycle.
+
+### 15.1 Core Architecture & Modules
+- **Authentication & RBAC:** Session persistence on mount via `GET /api/v1/auth/me`. Protected route guards enforcing `ADMIN` role access exclusively. Unauthenticated or unauthorized visitors are cleanly redirected.
+- **Resilient API Layer:** Central Axios client with a queued 401 interceptor performing transparent token rotation via `POST /api/v1/auth/refresh` without losing in-flight requests.
+- **Server State & Caching:** Powered by TanStack Query v5 with optimistic invalidations on mutations.
+- **Live Operations Dashboard:** Displays live metrics queried directly from backend endpoints: active products count, scheduled batches, total generated codes, claimed codes, catalog rewards, pending redemptions, and delivered redemptions, alongside a live backend health check pill.
+- **Product Catalog Management:** Data table with search, active filter, and pagination; modal for creating/editing products with client validation; one-click status toggle.
+- **Manufacturing Batch Lifecycle & Cryptographic Packaging Export:** Scheduling production batches, triggering code generation, monitoring packaging manifest export status (`NOT_REQUESTED`, `GENERATING`, `GENERATED`, `FINALIZED`), downloading encrypted manifest CSVs for packaging scratch-off printing, and finalizing exports to permanently burn the download stream.
+- **Product Code Explorer:** Global code inventory with serial number search, batch filtering, and administrative revocation dialog with destructive confirmation warnings.
+- **Rewards Management:** Full reward catalog table, stock availability metrics, points requirement editing, and active status toggling.
+- **Fulfillment & Order Dispatch:** Order list omitting customer shipping addresses to safeguard PII; detailed order view with full confirmed address; fulfillment status transitions enforcing mandatory courier tracking numbers on `SHIPPED` status and mandatory rejection reasons on `REJECTED` status (with transparent notice of atomic point refunds).
+- **Customer Overview & Privacy Notice:** Real-time aggregated customer statistics from redemptions with architectural transparency regarding PII protection.
+- **Immutable Audit Trail & Security Architecture:** Comprehensive documentation of backend append-only ledgers, keyed HMAC-SHA256 zero-plaintext code verification, and database-level unique constraints.
+
+### 15.2 Admin Dashboard Configuration & Execution
+```bash
+cd frontend_admin
+
+# Install dependencies
+npm install
+
+# Run TypeScript type check (0 errors)
+npm run lint
+
+# Run Vitest test suite (13/13 tests pass)
+npm test
+
+# Build production bundle (0 errors, 399 kB bundle)
+npm run build
+
+# Launch development server
+npm run dev
+```

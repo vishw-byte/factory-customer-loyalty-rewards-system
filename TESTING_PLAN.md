@@ -364,3 +364,21 @@ The mobile test suite runs under `flutter_test` with `mocktail` for dependency i
 | **App Smoke Test** | `test/smoke_test.dart` | App initialization with GoRouter and Riverpod, unauthenticated redirect to `/login`, renders 'Welcome Back' and 'Sign In'. | **1 passed** |
 | **Total Mobile Suite** | `frontend_mobile/test/` | **30 tests passing, 0 warnings in `flutter analyze`** | **30 passed** |
 
+
+---
+
+## 6. Phase 10 Admin Web Dashboard Test Suite
+
+The admin test suite runs under **Vitest 2.1+** and **React Testing Library** with jsdom environment:
+
+| Test Group | Test File | Scenarios Verified | Status |
+| :--- | :--- | :--- | :--- |
+| **Authentication & RBAC** | `src/test/auth.test.tsx` | Login form rendering, empty submission rejection, successful admin authentication and token storage, non-admin login rejection (HTTP 403 / role check), protected route redirection. | **4 passed** |
+| **Live Dashboard Metrics** | `src/test/dashboard.test.tsx` | Renders all live backend KPI metric cards (active products, scheduled batches, generated codes, claimed codes, catalog rewards, pending redemptions, delivered redemptions, system health indicator). | **1 passed** |
+| **Product Management** | `src/test/products.test.tsx` | Products list rendering, search filtering, and create product modal with validation. | **2 passed** |
+| **Batch Operations & Manifest** | `src/test/batches.test.tsx` | Batch detail metrics, code generation trigger, and packaging manifest export status card rendering. | **1 passed** |
+| **Code Explorer & Revocation** | `src/test/codes.test.tsx` | Code explorer table, serial number search, batch filtering, and code revocation modal with security warnings. | **1 passed** |
+| **Rewards Catalog** | `src/test/rewards.test.tsx` | Reward catalog items rendering, stock metrics, points required display, and status toggling. | **1 passed** |
+| **Redemptions & Fulfillment** | `src/test/redemptions.test.tsx` | Pending order rendering, shipment tracking number requirement enforcement, and rejection reason with atomic refund warning. | **2 passed** |
+| **Audit Logs & Security** | `src/test/audit_logs.test.tsx` | Security architecture and database audit status verification. | **1 passed** |
+| **Total Admin Suite** | `frontend_admin/src/test/` | **13 tests passing, 0 TypeScript errors (`tsc --noEmit`), production build passing (`vite build`)** | **13 passed** |

@@ -2,7 +2,7 @@
 ## Customer Loyalty Rewards System
 
 **Document Version:** 1.3.0
-**Status:** Active Audit Log (Phase 2 Database Foundation Complete)
+**Status:** Active Audit Log (Phase 10 Admin Web Dashboard Complete)
 **Authors:** Senior Software Architect, Security Engineer, Product Manager  
 
 ---
@@ -451,3 +451,38 @@ This document maintains a transparent, chronologically ordered record of signifi
   - Backend Regression: **Pytest reports 198/198 passed in 67.72s (0 failures, 0 errors)**.
 
 
+
+---
+
+### Entry AI-LOG-19: Phase 10 — Admin Web Dashboard (React + Vite + TypeScript)
+- **Date & Timestamp:** 2026-11-22T23:38:00+05:30
+- **Interaction Phase:** Phase 10 (Admin Web Dashboard)
+- **User Request / Context:** Build a complete, professional, production-ready Admin Web Dashboard using React 18, Vite 5, TypeScript, Tailwind CSS, React Router v6, TanStack Query v5, and Axios.
+  1. Administrative login and session management with JWT refresh token rotation on HTTP 401.
+  2. RBAC guards enforcing `ADMIN` role access exclusively.
+  3. Executive dashboard displaying live KPI metrics queried directly from backend endpoints (active products, scheduled batches, total generated codes, claimed codes, rewards, pending/delivered redemptions) and security status cards.
+  4. Product catalog management: table view, search, active filter, pagination, create/edit modal with validation, and toggle status.
+  5. Production batch management: scheduling, generation of cryptographic codes, packaging manifest export status card, encrypted CSV download, and manifest finalize/burn action.
+  6. Global product code explorer: view code statuses, serial search, batch filter, and code revocation modal with security warnings.
+  7. Rewards catalog management: list rewards, stock metrics, points required, create/edit modal, and toggle status.
+  8. Fulfillment & order processing: list redemptions (omitting full shipping addresses for list privacy), detail view with confirmed address, ship modal enforcing tracking number, and reject modal requiring justification with atomic point refund warning.
+  9. Customer overview: aggregated client metrics from live redemptions with data privacy transparency notice.
+  10. System security & immutable audit trail: technical documentation of Postgres append-only ledger, HMAC-SHA256 zero-plaintext guarantees, and admin role isolation.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *Vitest 3+ vs Vite 5 Peer Dependency Resolution:* `npm install -D vitest` initially resolved `vitest@5.1.1` which requires `vite@^6.4.0`. Because the existing admin scaffold specifies `vite@^5.4.9`, npm failed with an unresolvable peer dependency conflict. Resolved by pinning `vitest@^2.1.8`, `@testing-library/jest-dom@^6.6.3`, and `@testing-library/dom` with `--legacy-peer-deps`.
+  2. *HTML5 Input Validation Intercepting Synthetic Submissions in jsdom:* In `LoginPage.tsx`, `<form>` inputs had HTML5 `required` attributes. In jsdom, triggering `fireEvent.click(submitButton)` on an empty form was intercepted by HTML5 form validation before React's `onSubmit` fired, preventing the custom validation alert "Please enter both administrative email and password" from rendering. Resolved by adding `noValidate` to the `<form>` element to allow client-side React state validation to manage empty input error messages.
+  3. *Strict `noUnusedLocals` in React 18 / tsconfig:* With `noUnusedLocals: true`, explicit `import React from 'react'` and unreferenced types/functions in newly authored pages and test suites failed TypeScript type checking (`TS6133`). Systematically cleaned up all unused imports across 11 feature files and 8 test suites.
+  4. *PowerShell 5.1 Statement Chaining Syntax:* PowerShell 5.1 rejects bash-style `&&` chaining tokens (`The token '&&' is not a valid statement separator`). Chained commands using `;` and explicit directory setting (`Set-Location`) across multi-step verification workflows.
+- **Implementation Deliverables:**
+  - `frontend_admin/src/types/index.ts`: Strict TypeScript types mirroring backend Pydantic models.
+  - `frontend_admin/src/services/`: Axios instance with queued 401 token rotation (`api.ts`), `authService.ts`, `productService.ts`, `batchService.ts`, `codeService.ts`, `rewardService.ts`, `redemptionService.ts`.
+  - `frontend_admin/src/components/ui/`: `Button`, `Card`, `StatusBadge`, `DataTable`, `Pagination`, `SearchInput`, `Modal`, `ConfirmDialog`, `Toast`.
+  - `frontend_admin/src/components/layout/AdminLayout.tsx`: Dark industrial layout with responsive sidebar, system health indicator, and mobile drawer.
+  - `frontend_admin/src/features/`: `LoginPage`, `DashboardPage`, `ProductsPage`, `ProductDetailPage`, `BatchesPage`, `BatchDetailPage`, `CodesPage`, `RewardsPage`, `RewardDetailPage`, `RedemptionsPage`, `RedemptionDetailPage`, `CustomersPage`, `AuditLogsPage`.
+  - `frontend_admin/src/test/`: 13 automated tests across 8 test suites (`auth`, `dashboard`, `products`, `batches`, `codes`, `rewards`, `redemptions`, `audit_logs`).
+  - `frontend_admin/.env.example`: Configuration template for API base URL.
+- **Verified Outcome:**
+  - Vitest Unit & Integration Suite: **13/13 passed in 40.98s (8 test suites passed)**.
+  - TypeScript Typecheck & Lint: **`tsc --noEmit` passed with 0 errors**.
+  - Production Build: **`vite build` built in 3.66s (0 errors, 399.59 kB bundle)**.
+  - Backend Regression: **Pytest passed 198/198 tests in 64.53s (0 failures, 0 errors)**.

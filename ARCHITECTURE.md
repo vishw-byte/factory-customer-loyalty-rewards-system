@@ -612,3 +612,68 @@ frontend_mobile/lib/
 - **Client Idempotency Key:** For redemptions (`POST /api/v1/customer/rewards/{id}/redeem`), the mobile app creates a CSPRNG RFC 4122 v4 UUID upon modal presentation. This key is retained in modal state and re-sent across network retries, preventing double-spend race conditions.
 - **Crockford Base32 Normalization:** Product codes scanned or typed by users are processed through `CodeFormatter.normalize()`, converting lowercase to uppercase, mapping `I`/`L` $\rightarrow$ `1`, `O` $\rightarrow$ `0`, and stripping spaces and hyphens before reaching the API layer.
 
+
+---
+
+## 9. Admin Web Dashboard Architecture (Phase 10)
+
+The administrative web application (`frontend_admin`) is built using **React 18**, **Vite 5**, **TypeScript**, and **Tailwind CSS**, designed specifically for industrial manufacturing oversight, cryptographic code lifecycle control, and e-commerce fulfillment operations.
+
+```
+frontend_admin/src/
+├── components/
+│   ├── layout/
+│   │   └── AdminLayout.tsx             # Responsive industrial dark sidebar, health pill, user badge
+│   └── ui/                             # Reusable design system primitives
+│       ├── Button.tsx                  # Variants: primary, secondary, danger, outline, ghost
+│       ├── Card.tsx                    # Dark container card with header and actions slot
+│       ├── ConfirmDialog.tsx           # Destructive confirmation modal with action locks
+│       ├── DataTable.tsx               # Generic typed data table with sorting and empty states
+│       ├── Modal.tsx                   # Accessible backdrop modal with escape & outside click
+│       ├── Pagination.tsx              # Page selector with offset, limit, and total calculations
+│       ├── SearchInput.tsx             # Input with search icon, clear button, and debounce support
+│       ├── StatusBadge.tsx             # Universal entity status badge with semantic color mapping
+│       └── Toast.tsx                   # Toast notification provider and context hook
+├── features/
+│   ├── audit_logs/                     # System security architecture and immutable audit trail
+│   ├── auth/                           # LoginPage, AuthContext, ProtectedRoute, useAuth
+│   ├── batches/                        # BatchesPage, BatchDetailPage (code generation, export, finalize)
+│   ├── codes/                          # CodesPage (global explorer, batch filtering, code revocation)
+│   ├── customers/                      # CustomersPage (aggregated redemption profiles & privacy notice)
+│   ├── dashboard/                      # DashboardPage (live KPI metrics queried from backend endpoints)
+│   ├── products/                       # ProductsPage, ProductDetailPage (CRUD, status toggle)
+│   ├── redemptions/                    # RedemptionsPage, RedemptionDetailPage (ship/reject fulfillment)
+│   └── rewards/                        # RewardsPage, RewardDetailPage (stock & points management)
+├── services/
+│   ├── api.ts                          # Central Axios client with queued 401 JWT refresh rotation
+│   ├── authService.ts                  # /auth/login, /auth/me, /auth/logout
+│   ├── batchService.ts                 # /admin/batches CRUD, code generation, manifest export & finalize
+│   ├── codeService.ts                  # /admin/codes listing, detail, revocation
+│   ├── productService.ts               # /admin/products CRUD, status toggling
+│   ├── redemptionService.ts            # /admin/redemptions listing, detail, fulfillment status updates
+│   └── rewardService.ts                # /admin/rewards CRUD, status toggling
+├── test/                               # Vitest & Testing Library integration and unit suites
+└── types/                              # Strict TypeScript interfaces matching backend Pydantic models
+```
+
+### 9.1 Authentication, RBAC & Queued Token Rotation
+- **Session Restoration:** On application mount, `AuthProvider` validates stored access tokens against `GET /api/v1/auth/me`. If valid and `role === 'ADMIN'`, the session is restored.
+- **Role-Based Access Guard:** `ProtectedRoute` inspects the active user profile. If unauthenticated, it redirects to `/login`. If the authenticated user has `role !== 'ADMIN'`, access is blocked and redirected to login.
+- **Queued 401 Refresh Interceptor:** The central Axios instance in `services/api.ts` intercepts HTTP 401 responses. While refreshing the token via `POST /api/v1/auth/refresh`, subsequent concurrent requests are queued. Once a new token pair is obtained, the queued requests are retried with the new bearer token. If rotation fails, local storage is cleared and the user is redirected to `/login`.
+
+### 9.2 Zero-Plaintext Code Lifecycle & Packaging Manifest Export
+- **Keyed Hash Verification:** In accordance with factory security standards, plaintext product codes are never stored in the database or exposed via administrative REST list APIs.
+- **Packaging Manifest Generation:**
+  1. Administrative user schedules a production batch and clicks **Generate Codes** (`POST /api/v1/admin/batches/{id}/generate-codes`).
+  2. Plaintext codes are generated in memory and hashed via HMAC-SHA256 into the database.
+  3. The factory packaging operator exports the manifest (`POST /api/v1/admin/batches/{id}/codes/export`), which initiates a secure export stream (`manifest_status = GENERATED`).
+  4. The operator downloads the manifest CSV (`GET /api/v1/admin/batches/{id}/codes/manifest`) containing print serials and encrypted code tokens for commercial scratch-off card printers.
+  5. Once printing is validated, the operator clicks **Finalize Export** (`POST /api/v1/admin/batches/{id}/codes/export/finalize`). This permanently marks `manifest_status = FINALIZED`, burns the download capability, and sets `downloaded_at = now()`.
+
+### 9.3 Fulfillment Lifecycle & Atomic Points Refund Actions
+- **Fulfillment Operations:**
+  - `SHIPPED`: Transitioning an order to shipped requires entering a valid `tracking_number`. The system enforces tracking persistence and displays fulfillment tracking to customers.
+  - `REJECTED`: Rejecting an order mandates an administrative `rejection_reason`. The backend atomically refunds points to the customer's wallet and records an immutable ledger transaction under a PostgreSQL partial unique index (`uq_single_refund_per_redemption`).
+- **Data Privacy:**
+  - Redemptions list responses omit customer shipping addresses to safeguard Personally Identifiable Information (PII) against bulk exfiltration.
+  - Full shipping addresses are rendered strictly within the individual `RedemptionDetailPage` for authorized packaging and fulfillment dispatch.
