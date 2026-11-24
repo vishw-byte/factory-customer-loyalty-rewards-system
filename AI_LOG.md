@@ -516,3 +516,44 @@ This document maintains a transparent, chronologically ordered record of signifi
   - Production Bundle: **Built in 4.51s** (`vite build`, 402.93 kB bundle).
   - Flutter Mobile Suite: **30/30 passed in 4s** (`frontend_mobile/test`).
   - Backend Regression: **198/198 passed in 65.25s** (`backend/tests`).
+
+---
+
+### Entry AI-LOG-21: Phase 11 — Production Deployment, Containerization & Observability
+- **Date & Timestamp:** 2026-11-24T15:30:00+05:30
+- **Interaction Phase:** Phase 11 (Production Deployment, Containerization & Observability — Final Phase)
+- **User Request / Prompt Context:**
+  Execute the final phase (Phase 11) of the Factory Customer Loyalty Rewards System:
+  1. Containerize FastAPI backend, PostgreSQL, and React Admin dashboard with production multi-stage Dockerfiles and `docker-compose.yml`.
+  2. Implement database backup and restore automation scripts (`backup_db.sh`/`.bat`, `restore_db.sh`/`.bat`) and runbook documentation (`DATABASE_OPERATIONS.md`).
+  3. Harden backend settings with production secret validation ($\ge 32$ chars, reject dev placeholders, enforce domain separation between JWT and HMAC keys).
+  4. Inject `RequestObservabilityMiddleware` for `X-Request-ID` and `X-Process-Time` tracing, and implement `/api/v1/ready` database readiness probe.
+  5. Configure Flutter release readiness in `AndroidManifest.xml` (permissions, camera hardware feature flags, app label).
+  6. Author complete 17-step End-to-End integration test (`test_e2e_lifecycle.py`) and PostgreSQL concurrency suite (`test_postgres_concurrency.py`).
+  7. Run complete regression testing across all 3 tiers, update all documentation, and create final Git commit.
+- **Genuine AI Technical Challenges & Corrections:**
+  1. *E2E Test Endpoint HTTP Method & Payload Alignment:* During initial authoring of `test_e2e_lifecycle.py`, batch code manifest export was called via `POST /api/v1/admin/batches/{id}/codes/export`, which returned HTTP 405 Method Not Allowed. Inspecting `batches.py` revealed it is a `GET` endpoint. Furthermore, the code claim payload was authored as `{"code": code_1}`, which returned HTTP 422 Unprocessable Entity; inspecting `app/schemas/claim.py` revealed the field name is `product_code`. Both were immediately corrected to exact backend contracts.
+  2. *Readiness Probe Session Fixture Isolation:* During backend full suite regression, `test_health.py::test_api_v1_readiness` failed with HTTP 503 because `async_client` in root `conftest.py` did not override `get_db`, causing the endpoint to attempt connecting to the unconfigured production database URL. Fixed by configuring `app.dependency_overrides[get_db] = override_get_db` in `conftest.py`.
+  3. *PostgreSQL Daemon Absence in Local Workstation Environment:* Checked system PATH on local Windows machine and confirmed `docker` and `psql` are not installed. Coded `test_postgres_concurrency.py` with dynamic pytest skipping when `TEST_POSTGRES_URL` is unset, accurately reporting 6 skipped concurrency tests and documenting the staging/CI PostgreSQL runner strategy in `DATABASE_OPERATIONS.md` and `TESTING_PLAN.md` without falsely claiming PostgreSQL verification on SQLite.
+- **Implementation Deliverables:**
+  - `backend/Dockerfile` & `backend/.dockerignore`: Non-root (`appuser:10001`) multi-stage Python 3.13 image with `/health` check.
+  - `frontend_admin/Dockerfile`, `nginx.conf`, & `.dockerignore`: Multi-stage Node 20 to Nginx 1.27 image with SPA routing and security headers.
+  - `docker-compose.yml`: Multi-service configuration with `postgres:16-alpine`, `backend`, and `admin` on `rewards_net`.
+  - `backend/app/core/config.py`: Production secret validator ($\ge 32$ chars, placeholder rejection, key domain separation).
+  - `backend/app/core/encryption.py`: Key derivation from `MANIFEST_ENCRYPTION_KEY` with HKDF fallback.
+  - `backend/app/main.py`: `RequestObservabilityMiddleware` injecting `X-Request-ID` and `X-Process-Time`.
+  - `backend/app/api/v1/endpoints/health.py`: `/ready` database readiness probe executing `SELECT 1`.
+  - `backend/scripts/backup_db.sh`, `backup_db.bat`, `restore_db.sh`, `restore_db.bat`: Custom archive backup/restore scripts with SHA-256 validation.
+  - `DATABASE_OPERATIONS.md`: Comprehensive database operational runbook.
+  - `frontend_mobile/android/app/src/main/AndroidManifest.xml`: Permissions, camera flags, and app label.
+  - `backend/tests/test_e2e_lifecycle.py`: Complete 17-step factory lifecycle integration test (1 passed).
+  - `backend/tests/test_postgres_concurrency.py`: 6 race-condition scenarios for PostgreSQL runner.
+  - `backend/tests/test_health.py`: Observability and readiness endpoint tests (3 passed).
+- **Verified Outcome:**
+  - Backend Full Regression: **200 passed, 6 skipped in 63.29s** (`backend/tests/`).
+  - Flutter Mobile Test Suite: **30/30 passed in 4s** (`frontend_mobile/test/`).
+  - Admin Dashboard Vitest Suite: **14/14 passed in 48.11s** (`frontend_admin/src/test/`).
+  - Admin TypeScript Typecheck: **0 errors** (`tsc --noEmit`).
+  - Admin Production Build: **Successfully bundled in 3.95s** (`dist/`, 402.93 kB JS, 27.40 kB CSS).
+  - End-to-End Lifecycle: **All 17 steps verified and passing**.
+

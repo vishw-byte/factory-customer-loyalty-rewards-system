@@ -383,3 +383,46 @@ The admin test suite runs under **Vitest 2.1+** and **React Testing Library** wi
 | **Observed Customers** | `src/test/customers.test.tsx` | Observed customers header, data minimization disclaimer, and aggregated orders/points calculation from redemptions. | **1 passed** |
 | **Security & Integrity Docs** | `src/test/audit_logs.test.tsx` | Security architecture and database integrity specifications verification. | **1 passed** |
 | **Total Admin Suite** | `frontend_admin/src/test/` | **14 tests passing across 9 suites, 0 TypeScript errors (`tsc --noEmit`), production build passing (`vite build`)** | **14 passed** |
+
+---
+
+## 7. Phase 11 End-to-End Lifecycle & Concurrency Test Verification
+
+### 7.1 End-to-End Integration Scenario (`backend/tests/test_e2e_lifecycle.py`)
+A comprehensive single-session test simulating the full 17-step factory lifecycle:
+1. **Admin Login:** Admin authenticates via `POST /api/v1/auth/login`.
+2. **Product Creation:** Admin creates a product with default points (`POST /api/v1/admin/products`).
+3. **Batch Creation:** Admin schedules a batch with points override (`POST /api/v1/admin/batches`).
+4. **Code Generation:** Admin generates unique Crockford Base32 codes (`POST /api/v1/admin/batches/{id}/generate-codes`).
+5. **Manifest Export & Burn:** Admin verifies export availability, downloads manifest CSV, and permanently finalizes/burns export capability (`POST /api/v1/admin/batches/{id}/codes/export/finalize`).
+6. **Customer Registration & Auth:** Customer registers and logs in via JWT endpoints.
+7. **Code Claiming:** Customer submits physical product code (`POST /api/v1/customer/codes/claim`).
+8. **Point Awarding:** Wallet credited with points override from batch.
+9. **Ledger Reconciliation:** Invariant check validates wallet balance against transaction ledger.
+10. **Catalog Browsing:** Customer views active rewards catalog.
+11. **Order Redemption:** Customer redeems physical reward with shipping address (`POST /api/v1/customer/rewards/{id}/redeem`).
+12. **Admin Queue View:** Admin views pending orders (`GET /api/v1/admin/redemptions?status=PENDING`).
+13. **Dispatch & Tracking:** Admin marks order `SHIPPED` with FedEx tracking number.
+14. **Delivery:** Admin marks order `DELIVERED`.
+15. **Customer History View:** Customer confirms delivered order status in history.
+16. **Order Rejection & Atomic Refund:** Admin rejects separate pending order with reason; wallet balance and ledger atomically refunded.
+17. **Duplicate Refund Protection:** Terminal state rejection attempt returns HTTP 400; balance remains intact.
+
+**Result:** **1/1 passed in 1.82s (100% pass rate).**
+
+### 7.2 PostgreSQL Concurrency & Race Condition Suite (`backend/tests/test_postgres_concurrency.py`)
+A dedicated concurrency verification suite utilizing `asyncio.gather` and multi-session transactions:
+- Race condition 1: 2 customers claiming the exact same code simultaneously.
+- Race condition 2: 2 concurrent claims by the same customer.
+- Race condition 3: 5 parallel workers updating the same wallet balance.
+- Race condition 4: Concurrent redemptions against a reward with stock = 1.
+- Race condition 5: Concurrent duplicate refund attempts for the same redemption.
+- Race condition 6: Concurrent refresh token rotation replay detection.
+
+**Result:** **6 tests configured with dynamic skip when executed on hosts lacking live PostgreSQL daemon; ready for CI/CD staging runs.**
+
+### 7.3 System Regression Summary
+- **Backend Core:** **200 passed, 6 skipped** (PostgreSQL concurrency runner)
+- **Customer Mobile:** **30 passed, 0 warnings**
+- **Admin Dashboard:** **14 passed across 9 suites, 0 TypeScript errors, production build verified**
+

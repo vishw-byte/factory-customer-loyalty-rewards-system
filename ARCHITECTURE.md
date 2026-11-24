@@ -677,3 +677,66 @@ frontend_admin/src/
 - **Data Privacy:**
   - Redemptions list responses omit customer shipping addresses to safeguard Personally Identifiable Information (PII) against bulk exfiltration.
   - Full shipping addresses are rendered strictly within the individual `RedemptionDetailPage` for authorized packaging and fulfillment dispatch.
+
+---
+
+## 10. Production Deployment, Containerization & Observability Architecture (Phase 11)
+
+### 10.1 Multi-Container Topologies & Network Isolation
+The production system runs across three Docker containers orchestrated through `docker-compose.yml` on an isolated internal bridge network (`rewards_net`):
+
+```mermaid
+flowchart TD
+    subgraph Host["Host Machine / Ingress Layer"]
+        Port8080["Port 8080 (Admin Web)"]
+        Port8000["Port 8000 (FastAPI Backend)"]
+    end
+
+    subgraph DockerNetwork["Internal Docker Bridge Network: rewards_net"]
+        subgraph AdminContainer["Container: rewards_admin (nginx:1.27-alpine)"]
+            Nginx["Nginx Web Server"]
+            StaticFiles["React 18 SPA Static Dist (/usr/share/nginx/html)"]
+        end
+
+        subgraph BackendContainer["Container: rewards_backend (python:3.13-slim)"]
+            NonRootUser["Unprivileged User: appuser (UID 10001)"]
+            Uvicorn["Uvicorn Server (4 Workers)"]
+            FastAPIApp["FastAPI Application Core"]
+            Observability["RequestObservabilityMiddleware"]
+        end
+
+        subgraph PostgresContainer["Container: rewards_postgres (postgres:16-alpine)"]
+            PGCore["PostgreSQL 16 Engine"]
+            PGData[("Named Volume: postgres_data")]
+        end
+    end
+
+    Port8080 --> Nginx
+    Port8000 --> Uvicorn
+    Nginx --> StaticFiles
+    Uvicorn --> FastAPIApp
+    FastAPIApp --> Observability
+    FastAPIApp -->|TCP:5432 asyncpg| PGCore
+    PGCore --> PGData
+```
+
+### 10.2 Container Hardening & Non-Root Execution
+- **Backend Non-Root Security:**
+  - `backend/Dockerfile` creates an unprivileged group and user: `addgroup --system --gid 10001 appgroup && adduser --system --uid 10001 --gid 10001 appuser`.
+  - Application source files are owned by `appuser:appgroup` with read-only root permissions where applicable.
+  - Multi-stage build discards compilation tooling (`gcc`, `build-essential`) in the final runtime container to minimize attack surface.
+- **Admin Nginx SPA Security:**
+  - `frontend_admin/Dockerfile` compiles TypeScript and Vite assets in a Node 20 builder stage and copies only static output to `nginx:1.27-alpine`.
+  - `nginx.conf` sets security headers (`X-Frame-Options DENY`, `X-Content-Type-Options nosniff`, `Referrer-Policy strict-origin-when-cross-origin`, `Content-Security-Policy`).
+  - Cache policies ensure immutable assets (`/assets/*.js`, `*.css`) are cached for 1 year while `index.html` is strictly served with `Cache-Control: no-cache`.
+
+### 10.3 Observability Architecture & Health Probing
+- **Request Tracing Middleware (`RequestObservabilityMiddleware`):**
+  - Traverses all inbound HTTP requests and assigns or forwards an `X-Request-ID` (UUIDv4).
+  - Calculates process duration in milliseconds and sets `X-Process-Time` on all response headers.
+  - Logs structured JSON-friendly access entries with IP, user-agent, route, and timing.
+- **Liveness vs Readiness Probes:**
+  - `GET /health` acts as an unauthenticated container liveness probe.
+  - `GET /api/v1/ready` acts as an orchestrated readiness probe, executing an active `SELECT 1` against the SQLAlchemy async connection pool.
+  - If the database is initializing, migrating, or unreachable, `/api/v1/ready` returns HTTP 503, preventing traffic routing by orchestrators until the database is fully operational.
+

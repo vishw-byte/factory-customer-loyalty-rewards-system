@@ -29,7 +29,11 @@ def derive_manifest_key_hkdf(
 
     The raw HMAC secret is never used directly as an AES key.
     """
-    raw_secret = settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+    raw_secret = (
+        settings.MANIFEST_ENCRYPTION_KEY.encode("utf-8")
+        if settings.MANIFEST_ENCRYPTION_KEY
+        else settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+    )
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
         length=32,
@@ -41,7 +45,11 @@ def derive_manifest_key_hkdf(
 
 def _derive_legacy_encryption_key() -> bytes:
     """Legacy SHA-256 derivation kept strictly for backward compatibility with in-flight manifests."""
-    raw_secret = settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+    raw_secret = (
+        settings.MANIFEST_ENCRYPTION_KEY.encode("utf-8")
+        if settings.MANIFEST_ENCRYPTION_KEY
+        else settings.CODE_HMAC_SECRET_KEY.encode("utf-8")
+    )
     return hashlib.sha256(b"FACTORY_MANIFEST_ENCRYPTION_SALT:" + raw_secret).digest()
 
 

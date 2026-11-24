@@ -353,3 +353,26 @@ $$\text{Redemption (Row Lock FOR UPDATE)} \longrightarrow \text{Reward (Row Lock
   - `products`: `check_product_points_positive` (`default_points > 0`)
   - `batches`: `check_batch_points_override_positive` (`points_override IS NULL OR points_override > 0`)
 - Application logic in `claim_service.py` rejects calculated points $\le 0$ with HTTP 400 Bad Request.
+
+---
+
+## 10. Phase 11 Security & Production Deployment Hardening
+
+### 10.1 Production Secret Key Enforcement & Domain Separation
+- **Strict Configuration Validation (`backend/app/core/config.py`):**
+  - Production environments (`ENVIRONMENT="production"`) mandate that secrets meet enterprise cryptographic standards:
+    - `JWT_SECRET_KEY` length $\ge 32$ characters.
+    - `CODE_HMAC_SECRET_KEY` length $\ge 32$ characters.
+    - `MANIFEST_ENCRYPTION_KEY` length $\ge 32$ characters.
+  - Development placeholders (e.g. `"change_me"`, `"insecure"`, `"dev_secret"`, `"secret"`) raise fatal application startup validation errors.
+  - **Cryptographic Domain Separation:** `JWT_SECRET_KEY` must never equal `CODE_HMAC_SECRET_KEY`. Enforcing distinct secrets prevents cryptographic cross-protocol attacks between authentication signing and product code HMAC verification.
+
+### 10.2 Dedicated Manifest Encryption Key Derivation
+- Packaging export encryption derives dedicated encryption keys from `MANIFEST_ENCRYPTION_KEY` when configured.
+- If unset in non-production environments, it safely falls back to HKDF-SHA256 derivation with an explicit domain separation context string (`"manifest-encryption-v1"`), ensuring code hashing keys and manifest encryption keys never collide.
+
+### 10.3 Container Security & Defense-in-Depth
+- **Non-Root Runtime:** The backend container runs as `appuser` (UID 10001), preventing container breakout exploits from obtaining root privileges on the container host.
+- **Nginx Security Headers & CSP:** The admin dashboard container enforces `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and a restrictive `Content-Security-Policy` restricting script execution to self-hosted bundles.
+- **Database Network Boundaries:** The PostgreSQL container is isolated within the internal bridge network `rewards_net`. In production, the database port is never bound to host external interfaces unless explicitly tunneled.
+

@@ -1,21 +1,69 @@
 services:
   postgres:
     image: postgres:15-alpine
-    container_name: rewards_postgres
+    container_name: factory_rewards_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: rewards_user
-      POSTGRES_PASSWORD: password
-      POSTGRES_DB: rewards_db
-    ports:
-      - "5432:5432"
+      POSTGRES_USER: ${POSTGRES_USER:-rewards_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-factory_rewards_secure_db_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-rewards_db}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - rewards_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rewards_user -d rewards_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-rewards_user} -d $${POSTGRES_DB:-rewards_db}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: factory_rewards_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DEBUG: "false"
+      PROJECT_NAME: "Factory Loyalty Rewards API"
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rewards_user}:${POSTGRES_PASSWORD:-factory_rewards_secure_db_pass_2026}@postgres:5432/${POSTGRES_DB:-rewards_db}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-rewards_user}:${POSTGRES_PASSWORD:-factory_rewards_secure_db_pass_2026}@postgres:5432/${POSTGRES_DB:-rewards_db}
+      SECRET_KEY: ${SECRET_KEY:-f7a9c2b814d3e5f6a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0}
+      CODE_HMAC_SECRET_KEY: ${CODE_HMAC_SECRET_KEY:-9876543210fedcba9876543210fedcba9876543210fedcba9876543210fedcba}
+      BACKEND_CORS_ORIGINS: ${BACKEND_CORS_ORIGINS:-http://localhost,http://localhost:8080,http://127.0.0.1:8080}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-backend,localhost,127.0.0.1}
+    ports:
+      - "8000:8000"
+    networks:
+      - rewards_net
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+
+  admin:
+    build:
+      context: ./frontend_admin
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
+    container_name: factory_rewards_admin
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+    networks:
+      - rewards_net
+
 volumes:
   postgres_data:
+    name: factory_rewards_postgres_data
+
+networks:
+  rewards_net:
+    name: factory_rewards_net
+    driver: bridge

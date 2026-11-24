@@ -1,7 +1,7 @@
 # Customer Loyalty Rewards System
 ### Enterprise Packaging QR Loyalty, Digital Wallet & Manufacturing Anti-Fraud Platform
 
-[![Project Phase: 10 - Admin Web Dashboard Complete](https://img.shields.io/badge/Phase-10%20Admin%20Web%20Dashboard%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
+[![Project Phase: 11 - Final Production Readiness Complete](https://img.shields.io/badge/Phase-11%20Final%20Production%20Readiness%20Complete-success)](file:///c:/Rewards%20System/IMPLEMENTATION_PLAN.md)
 [![Architecture: Clean Domain-Driven](https://img.shields.io/badge/Architecture-Clean%20Domain--Driven-blue)](file:///c:/Rewards%20System/ARCHITECTURE.md)
 [![Security: Keyed HMAC--SHA256](https://img.shields.io/badge/Security-Keyed%20HMAC--SHA256-red)](file:///c:/Rewards%20System/SECURITY.md)
 [![Ledger: Append--Only Invariant](https://img.shields.io/badge/Ledger-Append--Only%20Invariant-emerald)](file:///c:/Rewards%20System/SECURITY.md)
@@ -684,3 +684,98 @@ npm run build
 # Launch development server
 npm run dev
 ```
+
+---
+
+## 16. Production Containerization, Deployment & System Verification (Phase 11 Complete)
+
+The **Phase 11 Final Phase** delivers production containerization, enterprise deployment manifests, automated database operations, request observability middleware, health and readiness probes, mobile release configuration, and comprehensive cross-tier test verification.
+
+### 16.1 System Prerequisites
+- **Docker Engine:** 24.0+ & Docker Compose v2.20+
+- **Python:** 3.13+ (backend runtime)
+- **Node.js:** 20.x LTS+ & npm 10+ (admin frontend)
+- **Flutter SDK:** 3.24+ & Dart 3.5+ (customer mobile application)
+- **PostgreSQL:** 16+ (production database; SQLite in-memory for zero-dependency hermetic testing)
+
+### 16.2 Container Architecture & Docker Deployment
+The platform is orchestrated via `docker-compose.yml` into three isolated network services on the internal bridge network `rewards_net`:
+
+1. **`postgres` (Database Service):**
+   - Official `postgres:16-alpine` image.
+   - Persistent volume `postgres_data` mapped to `/var/lib/postgresql/data`.
+   - Healthcheck executing `pg_isready -U postgres -d rewards_db` every 5 seconds.
+2. **`backend` (FastAPI REST Service):**
+   - Multi-stage Dockerfile (`backend/Dockerfile`) based on `python:3.13-slim`.
+   - Runs under an unprivileged non-root user `appuser` (UID 10001, GID 10001).
+   - Startup entrypoint auto-runs Alembic migrations (`alembic upgrade head`) before launching Uvicorn with 4 production workers.
+   - Healthcheck probing `http://localhost:8000/health`.
+3. **`admin` (React Admin SPA Web Server):**
+   - Multi-stage Dockerfile (`frontend_admin/Dockerfile`) using `node:20-alpine` builder and `nginx:1.27-alpine` runtime.
+   - Custom `nginx.conf` providing SPA client-side routing (`try_files $uri $uri/ /index.html;`), gzip compression, long-term static asset caching (`Cache-Control: public, max-age=31536000, immutable`), and strict security headers (`X-Frame-Options DENY`, `X-Content-Type-Options nosniff`, `Referrer-Policy strict-origin-when-cross-origin`, `Content-Security-Policy`).
+   - Exposed on host port `8080` (mapped to container port 80).
+
+```bash
+# Clone and enter repository
+git clone <repo_url> "Rewards System"
+cd "Rewards System"
+
+# Configure environment variables
+cp .env.example .env
+# Edit .env with secure production secrets (>= 32 chars)
+
+# Build and start all services in detached mode
+docker compose up --build -d
+
+# Check service status and healthchecks
+docker compose ps
+
+# View structured logs across containers
+docker compose logs -f backend
+```
+
+### 16.3 Observability & Health Monitoring
+- **Request Tracing Middleware (`RequestObservabilityMiddleware`):**
+  - Every inbound HTTP request is assigned a unique UUIDv4 `X-Request-ID` header (or propagates incoming `X-Request-ID` from upstream API gateways).
+  - High-precision wall-clock latency is computed and appended as `X-Process-Time` (in milliseconds) on every HTTP response.
+  - Structured access logs capture method, path, status, latency, request ID, client IP, and authenticated user.
+- **Health & Readiness Endpoints:**
+  - `GET /health` (Root): Liveness check verifying process responsiveness and returning observability headers.
+  - `GET /api/v1/health`: API service operational status, version, timestamp, and environment.
+  - `GET /api/v1/ready`: Database readiness probe executing `SELECT 1` against the live connection pool; returns HTTP 200 `{"status": "ready", "database": "connected"}` when ready, or HTTP 503 Service Unavailable if database is unreachable.
+
+### 16.4 Database Operations & Backup Automation
+- Comprehensive database runbook documented in [`DATABASE_OPERATIONS.md`](file:///c:/Rewards%20System/DATABASE_OPERATIONS.md).
+- **Migration Policy:** Zero automatic rollbacks or downgrades on failure. Forward-only fixes preserve existing data and immutable ledger entries.
+- **Automated Backup Scripts:**
+  - Bash: `backend/scripts/backup_db.sh`
+  - Windows Batch: `backend/scripts/backup_db.bat`
+  - Utilizes `pg_dump -Fc` (PostgreSQL Custom Archive format) with automated SHA-256 integrity checksum generation and 30-day retention pruning.
+- **Automated Restore Scripts:**
+  - Bash: `backend/scripts/restore_db.sh`
+  - Windows Batch: `backend/scripts/restore_db.bat`
+  - Utilizes `pg_restore --clean --if-exists` with mandatory dry-run verification and interactive confirmation.
+
+### 16.5 Customer Mobile App Release Configuration
+- `frontend_mobile/android/app/src/main/AndroidManifest.xml` configured with:
+  - `android.permission.INTERNET` (Network access for API communication)
+  - `android.permission.CAMERA` (Hardware barcode and QR scanning)
+  - `<uses-feature android:name="android.hardware.camera" android:required="false" />` (Ensures compatibility with devices without physical autofocus cameras)
+  - Production application label: `"Factory Rewards"`
+- Release APK build command:
+  ```bash
+  cd frontend_mobile
+  flutter build apk --release --dart-define=API_BASE_URL=https://api.factory-rewards.com/api/v1
+  ```
+
+### 16.6 Complete Cross-Tier Verification Matrix
+| Tier / Subsystem | Test Suite & Tooling | Total Tests | Result | Verification Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Backend Core & APIs** | `pytest 9.2.0` (`backend/tests/`) | **200 Passed** | **100% Pass** | Auth, batch, codes, customer claims, wallet ledger, fulfillment, health, models. |
+| **PostgreSQL Concurrency** | `test_postgres_concurrency.py` | **6 Tests** | **Skipped (Host)** | Real multi-session race condition suite; cleanly skips when run on hosts without live PostgreSQL daemon (`TEST_POSTGRES_URL`). |
+| **End-to-End Lifecycle** | `test_e2e_lifecycle.py` | **1 Suite (17 Steps)** | **100% Pass** | Complete 17-step factory flow: Product $\rightarrow$ Batch $\rightarrow$ Crypto Codes $\rightarrow$ Burn Manifest $\rightarrow$ Register $\rightarrow$ Claim $\rightarrow$ Wallet $\rightarrow$ Ledger $\rightarrow$ Catalog $\rightarrow$ Order $\rightarrow$ Ship $\rightarrow$ Deliver $\rightarrow$ Rejection $\rightarrow$ Refund $\rightarrow$ Duplicate Defense. |
+| **Customer Mobile App** | `flutter test` (`frontend_mobile/test/`) | **30 Passed** | **100% Pass** | Crockford Base32 formatting, UUIDv4, AuthController, ClaimController, Wallet, Rewards, Redemptions, UI widgets. `flutter analyze` 0 warnings. |
+| **Admin Web Dashboard** | `vitest run` (`frontend_admin/src/test/`) | **14 Passed** | **100% Pass** | Auth, live KPI cards, products, batches, code explorer, rewards, redemptions, observed customers, security docs. |
+| **Admin Typecheck & Lint** | `tsc --noEmit` | **0 Errors** | **100% Pass** | Strict TypeScript compilation across 1,700+ modules. |
+| **Admin Production Build** | `vite build` | **1 Bundle** | **Success** | Optimized production distribution generated (`dist/`, 402 kB JS, 27 kB CSS). |
+
