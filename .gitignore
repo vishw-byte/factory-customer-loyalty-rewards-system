@@ -93,3 +93,6 @@ Thumbs.db
 *.sublime-workspace
 *.sublime-project
 *.iml
+
+# QA test exports - contain product codes
+qa-*-manifest*

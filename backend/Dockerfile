@@ -33,6 +33,7 @@ COPY --from=builder /install /usr/local
 COPY --chown=appuser:appgroup alembic.ini .
 COPY --chown=appuser:appgroup alembic/ ./alembic/
 COPY --chown=appuser:appgroup app/ ./app/
+COPY --chown=appuser:appgroup scripts/ ./scripts/
 
 USER appuser
 

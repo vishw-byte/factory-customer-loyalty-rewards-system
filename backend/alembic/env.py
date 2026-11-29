@@ -10,6 +10,7 @@ from alembic import context
 # Import project settings and models metadata
 from app.core.config import settings
 from app.db.base import Base
+import app.models
 
 # this is the Alembic Config object
 config = context.config
